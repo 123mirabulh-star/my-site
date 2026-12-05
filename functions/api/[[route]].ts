@@ -1647,3 +1647,4 @@ app.post('/verify-username-change', async (c) => {
 });
 
 export const onRequest = handle(app);
+export default app;
