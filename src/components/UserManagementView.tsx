@@ -1,28 +1,50 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldCheck,
   UserCheck,
-  Key,
-  Lock,
   Plus,
   CheckCircle2,
   Trash2,
   AlertCircle,
   Camera,
   X,
-  Mail,
-  Phone,
-  Building,
-  Shield,
-  Edit3
+  Monitor,
+  Smartphone,
+  Laptop,
+  RefreshCw,
+  LogOut,
+  Globe,
+  Clock
 } from 'lucide-react';
 import { User, UserRole } from '../types';
-import { AppDatabase, logAuditAction, saveDatabase, DESIGNATED_SUPER_ADMIN_ID } from '../services/storage';
+import {
+  AppDatabase,
+  logAuditAction,
+  saveDatabase,
+  getSessionToken,
+  DESIGNATED_SUPER_ADMIN_ID
+} from '../services/storage';
 import { SuperAdminProfileModal } from './SuperAdminProfileModal';
 
 interface UserManagementViewProps {
   db: AppDatabase;
   onUpdateDb: (updated: AppDatabase) => void;
+}
+
+interface ActiveDeviceSession {
+  sessionId: string;
+  token: string;
+  userId: string;
+  username: string;
+  fullName: string;
+  role: string;
+  deviceName: string;
+  browser: string;
+  os: string;
+  ipAddress: string;
+  createdAt: number;
+  lastActiveAt: number;
+  isCurrentDevice: boolean;
 }
 
 export const UserManagementView: React.FC<UserManagementViewProps> = ({
@@ -33,6 +55,11 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const [isAddUserModalOpen, setIsAddUserModalOpen] = useState(false);
   const [successToast, setSuccessToast] = useState('');
   const [errorToast, setErrorToast] = useState('');
+
+  // Active Devices State
+  const [activeDevices, setActiveDevices] = useState<ActiveDeviceSession[]>([]);
+  const [isLoadingDevices, setIsLoadingDevices] = useState(false);
+  const [revokingToken, setRevokingToken] = useState<string | null>(null);
 
   // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
@@ -45,7 +72,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     role: 'Teacher' as UserRole,
     email: '',
     mobileNumber: '',
-    instituteName: db.schoolSettings.nameEn || 'Dhaka Ideal Model High School & College'
+    instituteName: db.schoolSettings.nameEn || 'Shahid Kalam Smriti Vidyaniketan'
   });
 
   const superAdmin = db.users.find(
@@ -62,6 +89,95 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     'Teacher',
     'Office Staff'
   ];
+
+  // Fetch active login devices from server
+  const fetchActiveDevices = useCallback(async () => {
+    setIsLoadingDevices(true);
+    try {
+      const token = getSessionToken();
+      const res = await fetch('/api/auth/active-sessions', {
+        headers: token
+          ? {
+              Authorization: `Bearer ${token}`,
+              'x-session-token': token
+            }
+          : {}
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.success && Array.isArray(data.sessions)) {
+          setActiveDevices(data.sessions);
+        }
+      }
+    } catch {
+      // Fallback silently
+    } finally {
+      setIsLoadingDevices(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchActiveDevices();
+  }, [fetchActiveDevices]);
+
+  const handleRevokeDevice = async (session: ActiveDeviceSession) => {
+    if (session.isCurrentDevice) {
+      setErrorToast('You cannot remotely terminate your current active device from here. Use the Sign Out button instead.');
+      setTimeout(() => setErrorToast(''), 4000);
+      return;
+    }
+
+    setRevokingToken(session.token);
+    try {
+      const token = getSessionToken();
+      const res = await fetch(`/api/auth/active-sessions/${encodeURIComponent(session.token)}`, {
+        method: 'DELETE',
+        headers: token
+          ? {
+              Authorization: `Bearer ${token}`,
+              'x-session-token': token
+            }
+          : {}
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setActiveDevices(prev => prev.filter(s => s.token !== session.token));
+        setSuccessToast(`Device "${session.deviceName}" has been logged out remotely.`);
+        setTimeout(() => setSuccessToast(''), 4000);
+      } else {
+        setErrorToast(data.error || 'Failed to log out device.');
+        setTimeout(() => setErrorToast(''), 4000);
+      }
+    } catch (err: any) {
+      setErrorToast('Network error: ' + err.message);
+      setTimeout(() => setErrorToast(''), 4000);
+    } finally {
+      setRevokingToken(null);
+    }
+  };
+
+  const formatSessionTime = (timestamp?: number) => {
+    if (!timestamp) return 'Unknown';
+    const d = new Date(timestamp);
+    return d.toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    });
+  };
+
+  const renderDeviceIcon = (os: string, deviceName: string) => {
+    const str = `${os} ${deviceName}`.toLowerCase();
+    if (str.includes('android') || str.includes('iphone') || str.includes('phone')) {
+      return <Smartphone className="w-5 h-5 text-emerald-600" />;
+    }
+    if (str.includes('mac') || str.includes('ipad')) {
+      return <Laptop className="w-5 h-5 text-indigo-600" />;
+    }
+    return <Monitor className="w-5 h-5 text-blue-600" />;
+  };
 
   const handleCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,7 +199,6 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       return;
     }
 
-    // Strictly disallow assigning Super Admin role
     if ((newUser.role as string) === 'Super Admin') {
       setErrorToast('Privilege Error: Only Md. Mirabul Hossen (01936988967) can hold the Super Admin role.');
       return;
@@ -124,7 +239,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       role: 'Teacher',
       email: '',
       mobileNumber: '',
-      instituteName: db.schoolSettings.nameEn || 'Dhaka Ideal Model High School & College'
+      instituteName: db.schoolSettings.nameEn || 'Shahid Kalam Smriti Vidyaniketan'
     });
 
     setSuccessToast(`User "${createdUser.fullName}" created successfully.`);
@@ -193,7 +308,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             <span>User Roles & Access Control Governance</span>
           </h3>
           <p className="text-xs text-gray-500 mt-0.5">
-            Strict single Super Admin architecture, verified credential encryption, and role-based permissions.
+            Strict single Super Admin architecture, verified credential encryption, and active device monitoring.
           </p>
         </div>
 
@@ -206,7 +321,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         </button>
       </div>
 
-      {/* SECTION 1: DESIGNATED SUPER ADMIN SOLE MASTER CARD (Requirement 3 & 4) */}
+      {/* SECTION 1: DESIGNATED SUPER ADMIN SOLE MASTER CARD */}
       <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-blue-950 text-white rounded-2xl p-6 shadow-xl border border-blue-800 relative overflow-hidden">
         <div className="absolute right-0 top-0 translate-x-8 -translate-y-8 w-44 h-44 bg-blue-600/20 rounded-full blur-2xl pointer-events-none"></div>
 
@@ -240,7 +355,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
               </h4>
               <div className="text-xs text-blue-200 flex flex-wrap items-center gap-4 font-mono">
                 <span>User ID: <strong className="text-white">{DESIGNATED_SUPER_ADMIN_ID}</strong></span>
-                <span>Email: <strong className="text-white">{superAdmin?.email || 'mirabul@schoolportal.com'}</strong></span>
+                <span>Email: <strong className="text-white">{superAdmin?.email || '123mirabulh@gmail.com'}</strong></span>
                 <span>Role: <strong className="text-yellow-300">Super Admin</strong></span>
               </div>
             </div>
@@ -258,7 +373,112 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         </div>
       </div>
 
-      {/* SECTION 2: OTHER AUTHORIZED ACCOUNTS TABLE */}
+      {/* SECTION 2: ACTIVE LOGGED-IN DEVICES & SESSIONS MONITOR */}
+      <div className="bg-white rounded-xl border border-blue-200 shadow-xs overflow-hidden">
+        <div className="p-4 border-b border-blue-100 bg-gradient-to-r from-blue-50 to-indigo-50/50 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center shadow-xs">
+              <Monitor className="w-4 h-4" />
+            </div>
+            <div>
+              <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+                <span>Active Logged-in Devices</span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-black text-[11px]">
+                  {activeDevices.length} {activeDevices.length === 1 ? 'Device' : 'Devices'} Online
+                </span>
+              </h4>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Live list of all computers, phones, and browsers currently logged into this portal.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={fetchActiveDevices}
+            disabled={isLoadingDevices}
+            className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold text-xs rounded-lg flex items-center gap-1.5 shadow-2xs transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-blue-600 ${isLoadingDevices ? 'animate-spin' : ''}`} />
+            <span>Refresh Devices</span>
+          </button>
+        </div>
+
+        <div className="p-4">
+          {isLoadingDevices && activeDevices.length === 0 ? (
+            <div className="text-center py-6 text-xs text-slate-500">
+              Scanning active device sessions...
+            </div>
+          ) : activeDevices.length === 0 ? (
+            <div className="text-center py-6 text-xs text-slate-500">
+              No active remote device sessions found.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {activeDevices.map((dev) => (
+                <div
+                  key={dev.token}
+                  className={`p-3.5 rounded-xl border transition flex items-start justify-between gap-3 ${
+                    dev.isCurrentDevice
+                      ? 'bg-emerald-50/40 border-emerald-300'
+                      : 'bg-slate-50/70 border-slate-200 hover:bg-white'
+                  }`}
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 flex items-center justify-center shrink-0 shadow-2xs">
+                      {renderDeviceIcon(dev.os, dev.deviceName)}
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h5 className="text-xs font-extrabold text-slate-900 truncate">
+                          {dev.deviceName}
+                        </h5>
+                        {dev.isCurrentDevice && (
+                          <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                            This Device
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-[11px] font-semibold text-slate-700">
+                        User: <span className="text-blue-700">{dev.fullName}</span>{' '}
+                        <span className="font-mono text-slate-500">({dev.username})</span> •{' '}
+                        <span className="text-indigo-700">{dev.role}</span>
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-500 font-mono">
+                        <span className="flex items-center gap-1">
+                          <Globe className="w-3 h-3 text-slate-400" />
+                          IP: {dev.ipAddress}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-slate-400" />
+                          Login: {formatSessionTime(dev.createdAt)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {!dev.isCurrentDevice && (
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeDevice(dev)}
+                      disabled={revokingToken === dev.token}
+                      className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 hover:border-rose-600 rounded-lg text-[11px] font-bold flex items-center gap-1 transition shrink-0 cursor-pointer disabled:opacity-50"
+                      title="Force logout this device"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>{revokingToken === dev.token ? 'Logging out...' : 'Log Out'}</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* SECTION 3: OTHER AUTHORIZED ACCOUNTS TABLE */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-2xs overflow-hidden">
         <div className="p-3.5 border-b border-gray-200 bg-gray-50 flex items-center justify-between text-xs">
           <span className="font-bold text-gray-700 uppercase tracking-wider">
@@ -334,7 +554,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         </div>
       </div>
 
-      {/* SECTION 3: ROLES & PRIVILEGES MATRIX */}
+      {/* SECTION 4: ROLES & PRIVILEGES MATRIX */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {rolesMatrix.map(r => (
           <div key={r.role} className="bg-white p-4 rounded-xl border border-gray-200 shadow-2xs space-y-2">
@@ -422,7 +642,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   ))}
                 </select>
                 <span className="text-[10px] text-gray-500 mt-0.5 block">
-                  * Only one Super Admin exists permanently (Md. Mirabul Hossen).
+                  Only one Super Admin exists permanently (Md. Mirabul Hossen).
                 </span>
               </div>
 
