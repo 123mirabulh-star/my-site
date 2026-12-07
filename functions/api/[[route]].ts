@@ -21,6 +21,11 @@ type ActiveSession = {
   username: string;
   role: string;
   fullName: string;
+  deviceName?: string;
+  browser?: string;
+  os?: string;
+  ipAddress?: string;
+  lastActiveAt?: number;
   createdAt: number;
 };
 
@@ -35,6 +40,67 @@ app.use('*', cors({
   allowHeaders: ['Origin', 'X-Requested-With', 'Content-Type', 'Accept', 'Authorization', 'x-session-token'],
   credentials: true,
 }));
+
+// ============================================================================
+// DEVICE & BROWSER PARSER FROM USER-AGENT
+// ============================================================================
+function parseDeviceInfo(c: any): {
+  deviceName: string;
+  browser: string;
+  os: string;
+  ipAddress: string;
+} {
+  const ua = c.req.header('user-agent') || '';
+  const ipAddress =
+    c.req.header('cf-connecting-ip') ||
+    c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
+    'Unknown IP';
+
+  let os = 'Unknown OS';
+  let deviceType = 'Desktop PC';
+
+  if (/Windows NT 10\.0/i.test(ua)) {
+    os = 'Windows 10/11';
+  } else if (/Windows NT 6\.3/i.test(ua)) {
+    os = 'Windows 8.1';
+  } else if (/Windows NT 6\.1/i.test(ua)) {
+    os = 'Windows 7';
+  } else if (/Android/i.test(ua)) {
+    const verMatch = ua.match(/Android\s([0-9.]+)/i);
+    os = verMatch ? `Android ${verMatch[1]}` : 'Android';
+    const modelMatch = ua.match(/;\s*([^;)]+)\s+Build\//i);
+    deviceType = modelMatch && modelMatch[1] ? modelMatch[1].trim() : 'Android Phone';
+  } else if (/iPhone/i.test(ua)) {
+    os = 'iOS';
+    deviceType = 'Apple iPhone';
+  } else if (/iPad/i.test(ua)) {
+    os = 'iPadOS';
+    deviceType = 'Apple iPad';
+  } else if (/Mac OS X/i.test(ua)) {
+    os = 'macOS';
+    deviceType = 'Apple Mac';
+  } else if (/Linux/i.test(ua)) {
+    os = 'Linux';
+  }
+
+  let browser = 'Unknown Browser';
+  if (/Edg\//i.test(ua)) {
+    browser = 'Microsoft Edge';
+  } else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) {
+    browser = 'Opera';
+  } else if (/SamsungBrowser/i.test(ua)) {
+    browser = 'Samsung Internet';
+  } else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) {
+    browser = 'Google Chrome';
+  } else if (/Firefox\//i.test(ua)) {
+    browser = 'Mozilla Firefox';
+  } else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) {
+    browser = 'Apple Safari';
+  }
+
+  const deviceName = `${deviceType} (${os} • ${browser})`;
+  return { deviceName, browser, os, ipAddress };
+}
 
 // ============================================================================
 // SUPABASE CLIENT & DATABASE HELPERS
@@ -61,6 +127,7 @@ function getDefaultDb(): any {
     jobAdmitCards: [],
     jobCirculars: [],
     examRoutines: [],
+    activeSessions: [],
     auditLogs: [
       {
         id: `init-${Date.now()}`,
@@ -120,14 +187,6 @@ async function writeMainDb(supabase: SupabaseClient, db: any): Promise<void> {
 // ============================================================================
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function hexToBytes(hex: string): Uint8Array {
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
 }
 
 function randomHex(byteLen: number): string {
@@ -320,7 +379,7 @@ function findMatchingUser(users: any[], rawIdentifier: string): any | undefined 
 }
 
 // ============================================================================
-// SESSION HELPERS (STORED IN SUPABASE `sessions` TABLE)
+// SESSION & DEVICE TRACKING HELPERS
 // ============================================================================
 function extractToken(c: any): string {
   const authHeader = c.req.header('authorization') || '';
@@ -357,7 +416,23 @@ async function getSession(c: any, supabase: SupabaseClient): Promise<ActiveSessi
     console.warn('Session lookup fallback:', err);
   }
 
-  // Serverless cold-start fallback for valid 64-char hex tokens
+  // মূল ডেটাবেসের activeSessions থেকেও চেক করা
+  try {
+    const db = await readMainDb(supabase);
+    const activeList = Array.isArray(db.activeSessions) ? db.activeSessions : [];
+    const found = activeList.find((s: any) => s.token === token);
+    if (found) {
+      if (Date.now() - Number(found.createdAt || 0) > SESSION_MAX_AGE) {
+        return null;
+      }
+      return found;
+    }
+    // যদি activeSessions-এ টোকেনটি আগে থেকেই রিমোটলি ডিলিট করা হয়ে থাকে, তবে বাতিল বলে গণ্য হবে
+    if (activeList.length > 0) {
+      return null;
+    }
+  } catch {}
+
   if (token.length >= 32) {
     return {
       token,
@@ -383,7 +458,7 @@ async function saveSession(supabase: SupabaseClient, session: ActiveSession): Pr
       expires_at: session.createdAt + SESSION_MAX_AGE,
     },
     { onConflict: 'token' }
-  );
+  ).catch(() => {});
 }
 
 // ============================================================================
@@ -442,7 +517,6 @@ const handleDbHealth = async (c: any) => {
 app.get('/supabase-health', handleDbHealth);
 app.get('/turso-health', handleDbHealth);
 
-// Compatibility routes for /api/turso/students & /api/turso/attendance
 app.get('/turso/students', async (c) => {
   try {
     const supabase = getSupabase(c.env);
@@ -535,7 +609,7 @@ app.post('/turso/attendance', async (c) => {
 });
 
 // ============================================================================
-// 2. AUTHENTICATION, LOGIN, VERIFY, LOGOUT & OTP RECOVERY
+// 2. AUTHENTICATION, LOGIN, VERIFY, LOGOUT & ACTIVE DEVICE SESSIONS
 // ============================================================================
 app.post('/auth/login', async (c) => {
   try {
@@ -569,25 +643,40 @@ app.post('/auth/login', async (c) => {
       db.users = users;
     }
 
+    const deviceInfo = parseDeviceInfo(c);
     const token = randomHex(32);
+    const now = Date.now();
+
     const session: ActiveSession = {
       token,
       userId: matchedUser.id,
       username: matchedUser.username,
       role: matchedUser.role,
       fullName: matchedUser.fullName,
-      createdAt: Date.now(),
+      deviceName: deviceInfo.deviceName,
+      browser: deviceInfo.browser,
+      os: deviceInfo.os,
+      ipAddress: deviceInfo.ipAddress,
+      lastActiveAt: now,
+      createdAt: now,
     };
     await saveSession(supabase, session);
 
+    // মূল ডেটাবেসে অ্যাক্টিভ ডিভাইস লিস্ট সংরক্ষণ (মেয়াদোত্তীর্ণ সেশন বাদ দিয়ে)
+    const existingSessions = Array.isArray(db.activeSessions) ? db.activeSessions : [];
+    const validSessions = existingSessions.filter(
+      (s: any) => s && s.token && now - Number(s.createdAt || 0) < SESSION_MAX_AGE
+    );
+    db.activeSessions = [session, ...validSessions].slice(0, 50);
+
     db.auditLogs = db.auditLogs || [];
     db.auditLogs.push({
-      id: `log-${Date.now()}`,
+      id: `log-${now}`,
       timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
       user: `${matchedUser.fullName} (${matchedUser.role})`,
       action: 'USER_LOGIN',
-      details: `User ${matchedUser.username} signed in successfully`,
-      ipAddress: c.req.header('cf-connecting-ip') || 'unknown',
+      details: `User ${matchedUser.username} signed in from ${deviceInfo.deviceName}`,
+      ipAddress: deviceInfo.ipAddress,
     });
     await writeMainDb(supabase, db);
 
@@ -596,6 +685,109 @@ app.post('/auth/login', async (c) => {
   } catch (err: any) {
     console.error('Login error:', err);
     return c.json({ error: 'Internal error during authentication: ' + err?.message }, 500);
+  }
+});
+
+// Active Login Devices List (GET)
+app.get('/auth/active-sessions', async (c) => {
+  try {
+    const supabase = getSupabase(c.env);
+    const currentSession = await getSession(c, supabase);
+    if (!currentSession) {
+      return c.json({ error: 'Authentication required' }, 401);
+    }
+
+    const db = await readMainDb(supabase);
+    const now = Date.now();
+    const currentToken = extractToken(c);
+    const deviceInfo = parseDeviceInfo(c);
+
+    let list: any[] = Array.isArray(db.activeSessions) ? db.activeSessions : [];
+    list = list.filter((s: any) => s && s.token && now - Number(s.createdAt || 0) < SESSION_MAX_AGE);
+
+    // বর্তমান ডিভাইস লিস্টে না থাকলে যুক্ত করা এবং lastActiveAt আপডেট করা
+    const idx = list.findIndex((s: any) => s.token === currentToken);
+    if (idx !== -1) {
+      list[idx] = {
+        ...list[idx],
+        lastActiveAt: now,
+        deviceName: list[idx].deviceName || deviceInfo.deviceName,
+        browser: list[idx].browser || deviceInfo.browser,
+        os: list[idx].os || deviceInfo.os,
+        ipAddress: deviceInfo.ipAddress,
+      };
+    } else if (currentToken) {
+      list.unshift({
+        token: currentToken,
+        userId: currentSession.userId,
+        username: currentSession.username,
+        role: currentSession.role,
+        fullName: currentSession.fullName,
+        deviceName: deviceInfo.deviceName,
+        browser: deviceInfo.browser,
+        os: deviceInfo.os,
+        ipAddress: deviceInfo.ipAddress,
+        lastActiveAt: now,
+        createdAt: currentSession.createdAt || now,
+      });
+    }
+
+    db.activeSessions = list;
+    await writeMainDb(supabase, db);
+
+    const safeSessions = list.map((s: any) => ({
+      sessionId: s.token.slice(0, 12),
+      token: s.token,
+      userId: s.userId,
+      username: s.username,
+      fullName: s.fullName,
+      role: s.role,
+      deviceName: s.deviceName || 'Web Browser Device',
+      browser: s.browser || 'Browser',
+      os: s.os || 'OS',
+      ipAddress: s.ipAddress || 'Unknown IP',
+      createdAt: s.createdAt,
+      lastActiveAt: s.lastActiveAt || s.createdAt,
+      isCurrentDevice: s.token === currentToken,
+    }));
+
+    return c.json({ success: true, sessions: safeSessions });
+  } catch (err: any) {
+    return c.json({ error: 'Failed to load active sessions: ' + err?.message }, 500);
+  }
+});
+
+// Remote Device Logout / Revoke Session (DELETE)
+app.delete('/auth/active-sessions/:token', async (c) => {
+  try {
+    const supabase = getSupabase(c.env);
+    const currentSession = await getSession(c, supabase);
+    if (!currentSession || currentSession.role !== 'Super Admin') {
+      return c.json({ error: 'Only Super Admin can revoke active device sessions.' }, 403);
+    }
+
+    const targetToken = c.req.param('token');
+    await supabase.from('sessions').delete().eq('token', targetToken).catch(() => {});
+
+    const db = await readMainDb(supabase);
+    const list = Array.isArray(db.activeSessions) ? db.activeSessions : [];
+    const targetSession = list.find((s: any) => s.token === targetToken);
+    db.activeSessions = list.filter((s: any) => s.token !== targetToken);
+
+    db.auditLogs = db.auditLogs || [];
+    db.auditLogs.push({
+      id: `log-${Date.now()}`,
+      timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
+      user: `${currentSession.fullName} (Super Admin)`,
+      action: 'REVOKE_DEVICE_SESSION',
+      details: `Terminated login session on ${targetSession?.deviceName || 'device'} for user ${targetSession?.username || 'unknown'}`,
+      ipAddress: c.req.header('cf-connecting-ip') || 'unknown',
+    });
+
+    await writeMainDb(supabase, db);
+    return c.json({ success: true, message: 'Device logged out remotely.' });
+  } catch (err: any) {
+    return c.json({ error: 'Failed to revoke device session: ' + err?.message }, 500);
   }
 });
 
@@ -641,7 +833,12 @@ app.post('/auth/logout', async (c) => {
     const token = extractToken(c);
     if (token) {
       const supabase = getSupabase(c.env);
-      await supabase.from('sessions').delete().eq('token', token);
+      await supabase.from('sessions').delete().eq('token', token).catch(() => {});
+      const db = await readMainDb(supabase);
+      if (Array.isArray(db.activeSessions)) {
+        db.activeSessions = db.activeSessions.filter((s: any) => s.token !== token);
+        await writeMainDb(supabase, db);
+      }
     }
     return c.json({ success: true, message: 'Logged out successfully' });
   } catch {
@@ -784,6 +981,9 @@ app.post('/auth/forgot-password/reset', async (c) => {
 
     users[idx].password = await hashPassword(newPassword);
     db.users = users;
+    if (Array.isArray(db.activeSessions)) {
+      db.activeSessions = db.activeSessions.filter((s: any) => s.userId !== record.user_id);
+    }
     await writeMainDb(supabase, db);
 
     await supabase.from('password_reset_tokens').delete().eq('token', resetToken);
@@ -998,7 +1198,6 @@ async function handleUnifiedAttendance(c: any, defaultSource: 'qr' | 'biometric_
       });
     }
 
-    // Student matching
     let matchedStudent: any = data.student || null;
     if (!matchedStudent && targetBioId) {
       const bioNorm = String(targetBioId).trim().toLowerCase();
@@ -1507,6 +1706,9 @@ app.post('/db', async (c) => {
     }
     if (Array.isArray(body.users)) body.users = await sanitizeUsers(body.users, existingDb);
 
+    // activeSessions যেন ফ্রন্টএন্ড সিঙ্কের সময় হারিয়ে না যায়
+    body.activeSessions = Array.isArray(existingDb.activeSessions) ? existingDb.activeSessions : [];
+
     await writeMainDb(supabase, body);
     return c.json({ success: true, timestamp: new Date().toISOString() });
   } catch (err: any) {
@@ -1524,6 +1726,7 @@ app.post('/database/initialize-blank', async (c) => {
   const existingDb = await readMainDb(supabase);
   if (blankData && typeof blankData === 'object') {
     blankData.users = await sanitizeUsers(blankData.users || [], existingDb);
+    blankData.activeSessions = Array.isArray(existingDb.activeSessions) ? existingDb.activeSessions : [];
     await writeMainDb(supabase, blankData);
   }
   return c.json({ success: true, message: 'Institution database initialized to blank slate successfully.', timestamp: new Date().toISOString() });
@@ -1640,6 +1843,9 @@ app.post('/verify-username-change', async (c) => {
   targetUser.username_otp_expires_at = null;
   targetUser.username_otp_attempts = 0;
   db.users = users;
+  if (Array.isArray(db.activeSessions)) {
+    db.activeSessions = db.activeSessions.filter((s: any) => s.userId !== session.userId);
+  }
   await writeMainDb(supabase, db);
   await supabase.from('sessions').delete().eq('user_id', session.userId);
 
