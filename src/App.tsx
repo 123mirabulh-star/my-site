@@ -66,7 +66,6 @@ function mergeAttendanceRecords(
       map.set(key, rec);
       return;
     }
-    // Preserve 'present' if either record is 'present' and incoming isn't a newer explicit override
     if (prev.status === 'present' && rec.status !== 'present') {
       return;
     }
@@ -94,7 +93,11 @@ export default function App() {
     }
     return 'website';
   });
+
   const [currentNav, setCurrentNav] = useState<NavItemKey>('dashboard');
+  const currentNavRef = useRef<NavItemKey>(currentNav);
+  currentNavRef.current = currentNav;
+
   const [selectedMarksExamId, setSelectedMarksExamId] = useState<string>('');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isZipModalOpen, setIsZipModalOpen] = useState(false);
@@ -132,7 +135,6 @@ export default function App() {
     };
   }, [db?.recruitmentSettings]);
 
-  // Helper to pull latest attendance records from backend if available
   const pullLatestAttendanceFromServer = async () => {
     try {
       const res = await fetch('/api/attendance/today', { cache: 'no-store' });
@@ -147,7 +149,6 @@ export default function App() {
     }
   };
 
-  // Synchronize database records safely and verify active session on startup
   useEffect(() => {
     let isMounted = true;
     const token = getSessionToken();
@@ -189,7 +190,7 @@ export default function App() {
         ]);
 
         if (!isMounted) return;
-        // Skip overwriting local state if a save just happened within the last 10 seconds
+        if (currentNavRef.current === 'website_management') return;
         if (Date.now() - lastLocalSaveRef.current < 10000) return;
 
         setDb(prev => {
@@ -240,9 +241,10 @@ export default function App() {
 
     applyServerSync();
 
-    // Periodic sync every 6 seconds (pauses while typing or within 10s of saving)
+    // Periodic sync every 6 seconds (paused completely in Website Management, while typing, or within 10s of saving)
     const syncInterval = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
+      if (currentNavRef.current === 'website_management') return;
       if (Date.now() - lastLocalSaveRef.current < 10000) return;
 
       const activeEl = document.activeElement as HTMLElement | null;
@@ -263,10 +265,10 @@ export default function App() {
     };
   }, []);
 
-  // Synchronize attendance updates across tabs / BroadcastChannel / localStorage
   useEffect(() => {
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key === 'ebiddalay_school_db_v3_en' && e.newValue) {
+        if (currentNavRef.current === 'website_management') return;
         try {
           const parsed = JSON.parse(e.newValue);
           if (parsed) {
@@ -327,7 +329,6 @@ export default function App() {
     };
   }, []);
 
-  // Listen for browser navigation / URL pathname changes
   useEffect(() => {
     const handleLocationChange = () => {
       if (typeof window !== 'undefined') {
