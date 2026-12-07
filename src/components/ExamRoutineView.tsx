@@ -2,27 +2,19 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   Calendar,
   Plus,
-  Printer,
   Scissors,
   Search,
-  Filter,
   CheckCircle2,
   Clock,
-  Layers,
-  Building,
   Edit,
   Trash2,
   Copy,
   Globe,
-  Eye,
   EyeOff,
-  Sparkles,
   BookOpen,
-  ArrowRight,
-  AlertCircle,
-  FileText
+  AlertCircle
 } from 'lucide-react';
-import { ExamRoutine, ExamRoutineItem } from '../types';
+import { ExamRoutine } from '../types';
 import { AppDatabase, logAuditAction } from '../services/storage';
 import { useLanguage } from '../context/LanguageContext';
 import { formatNumber } from '../services/i18n';
@@ -38,7 +30,7 @@ export const ExamRoutineView: React.FC<ExamRoutineViewProps> = ({ db, onUpdateDb
   const { language } = useLanguage();
   const currentSession = String(db.schoolSettings?.currentAcademicYear || '2026');
 
-  // State
+  // State - সরাসরি মূল db.examRoutines থেকে সিঙ্ক থাকবে
   const [routines, setRoutines] = useState<ExamRoutine[]>(() => {
     return Array.isArray(db.examRoutines) ? db.examRoutines : [];
   });
@@ -50,9 +42,7 @@ export const ExamRoutineView: React.FC<ExamRoutineViewProps> = ({ db, onUpdateDb
   // Modals
   const [activePrintRoutine, setActivePrintRoutine] = useState<ExamRoutine | null>(null);
   const [activeEditorRoutine, setActiveEditorRoutine] = useState<ExamRoutine | null | undefined>(undefined);
-  // undefined = closed, null = new routine, ExamRoutine = editing existing
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
@@ -60,36 +50,10 @@ export const ExamRoutineView: React.FC<ExamRoutineViewProps> = ({ db, onUpdateDb
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // Fetch routines from Flask / Express backend API on mount
+  // মূল db.examRoutines পরিবর্তন হলে লোকাল স্টেট আপডেট রাখা
   useEffect(() => {
-    let isMounted = true;
-    setIsLoading(true);
-
-    fetch('/api/exam-routines')
-      .then(res => res.json())
-      .then(data => {
-        if (isMounted && data && data.success && Array.isArray(data.routines)) {
-          setRoutines(data.routines);
-          // Also sync to parent database state if different
-          if (JSON.stringify(data.routines) !== JSON.stringify(db.examRoutines)) {
-            onUpdateDb({
-              ...db,
-              examRoutines: data.routines
-            });
-          }
-        }
-      })
-      .catch(err => {
-        console.warn('Could not fetch exam routines from API, using local state:', err);
-      })
-      .finally(() => {
-        if (isMounted) setIsLoading(false);
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+    setRoutines(Array.isArray(db.examRoutines) ? db.examRoutines : []);
+  }, [db.examRoutines]);
 
   // Available sessions extracted from existing routines & academic years
   const availableSessions = useMemo(() => {
@@ -105,21 +69,17 @@ export const ExamRoutineView: React.FC<ExamRoutineViewProps> = ({ db, onUpdateDb
   // Filtered routines
   const filteredRoutines = useMemo(() => {
     return routines.filter(r => {
-      // Session filter
       if (selectedSession !== 'all' && String(r.session) !== selectedSession) {
         return false;
       }
-      // Class filter
       if (selectedClass !== 'all') {
         const cName = r.class_name || r.className || '';
         if (cName !== selectedClass) return false;
       }
-      // Status filter
       const isPub = r.is_published ?? r.isPublished ?? true;
       if (statusFilter === 'published' && !isPub) return false;
       if (statusFilter === 'draft' && isPub) return false;
 
-      // Search filter
       if (searchTerm.trim()) {
         const query = searchTerm.toLowerCase();
         const eName = (r.exam_name || r.examName || '').toLowerCase();
@@ -145,53 +105,58 @@ export const ExamRoutineView: React.FC<ExamRoutineViewProps> = ({ db, onUpdateDb
   // Toggle publish handler
   const handleTogglePublish = async (routineId: string, currentStatus: boolean) => {
     const nextStatus = !currentStatus;
-    try {
-      // Optimistic update
-      const updatedList = routines.map(r => {
-        if (r.id === routineId) {
-          return { ...r, is_published: nextStatus, isPublished: nextStatus };
-        }
-        return r;
-      });
-      setRoutines(updatedList);
-      onUpdateDb({ ...db, examRoutines: updatedList });
-
-      const res = await fetch(`/api/exam-routines/${routineId}/publish`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ is_published: nextStatus })
-      });
-      const data = await res.json();
-      if (data && data.success) {
-        showToast(
-          nextStatus
-            ? 'Routine published successfully! Students can now view and download it.'
-            : 'Routine unpublished and reverted to Draft mode.'
-        );
+    const updatedList = routines.map(r => {
+      if (r.id === routineId) {
+        return { ...r, is_published: nextStatus, isPublished: nextStatus };
       }
-    } catch (err: any) {
-      showToast('Failed to update publication status: ' + err.message, 'error');
-    }
+      return r;
+    });
+
+    setRoutines(updatedList);
+    onUpdateDb({ ...db, examRoutines: updatedList });
+
+    // ব্যাকএন্ড এন্ডপয়েন্ট থাকলে সেটিও ব্যাকগ্রাউন্ডে আপডেট করা
+    fetch(`/api/exam-routines/${routineId}/publish`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_published: nextStatus })
+    }).catch(() => {});
+
+    showToast(
+      nextStatus
+        ? 'Routine published successfully! Students can now view and download it.'
+        : 'Routine unpublished and reverted to Draft mode.'
+    );
   };
 
   // Save (Create or Update) handler
   const handleSaveRoutine = async (routineData: Partial<ExamRoutine>) => {
-    const isEdit = Boolean(routineData.id);
+    const isEdit = Boolean(routineData.id && routines.some(r => r.id === routineData.id));
     const url = isEdit ? `/api/exam-routines/${routineData.id}` : '/api/exam-routines';
     const method = isEdit ? 'PUT' : 'POST';
 
-    const res = await fetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(routineData)
-    });
-    const result = await res.json();
+    let savedRoutine: ExamRoutine = {
+      ...(routineData as ExamRoutine),
+      id: routineData.id || `routine-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      updated_at: new Date().toISOString(),
+      created_at: routineData.created_at || new Date().toISOString()
+    };
 
-    if (!res.ok || !result.success) {
-      throw new Error(result.error || 'Failed to save exam routine to backend database.');
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(savedRoutine)
+      });
+      if (res.ok) {
+        const result = await res.json().catch(() => null);
+        if (result && result.success && result.routine) {
+          savedRoutine = result.routine;
+        }
+      }
+    } catch {
+      // মূল /api/db-তে সেভ হওয়া নিশ্চিত করতে লোকাল আপডেট চালু থাকবে
     }
-
-    const savedRoutine: ExamRoutine = result.routine || (routineData as ExamRoutine);
 
     let updatedList: ExamRoutine[];
     if (isEdit) {
@@ -213,27 +178,22 @@ export const ExamRoutineView: React.FC<ExamRoutineViewProps> = ({ db, onUpdateDb
 
   // Delete handler
   const handleDeleteRoutine = async (routineId: string) => {
-    try {
-      const res = await fetch(`/api/exam-routines/${routineId}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to delete routine');
-      }
+    // আলাদা API এন্ডপয়েন্ট থাকলে কল করা (404 বা নেটওয়ার্ক এরর হলেও মূল db থেকে মুছবে)
+    fetch(`/api/exam-routines/${encodeURIComponent(routineId)}`, {
+      method: 'DELETE'
+    }).catch(() => {});
 
-      const updatedList = routines.filter(r => r.id !== routineId);
-      setRoutines(updatedList);
-      const updatedDb = { ...db, examRoutines: updatedList };
-      const loggedDb = logAuditAction(
-        updatedDb,
-        'EXAM_ROUTINE_DELETED',
-        `Deleted examination routine (ID: ${routineId}) and cascaded schedule items.`
-      );
-      onUpdateDb(loggedDb);
-      setDeleteConfirmId(null);
-      showToast('Examination routine deleted successfully.');
-    } catch (err: any) {
-      showToast('Error deleting routine: ' + err.message, 'error');
-    }
+    const updatedList = routines.filter(r => r.id !== routineId);
+    setRoutines(updatedList);
+    const updatedDb = { ...db, examRoutines: updatedList };
+    const loggedDb = logAuditAction(
+      updatedDb,
+      'EXAM_ROUTINE_DELETED',
+      `Deleted examination routine (ID: ${routineId}) and cascaded schedule items.`
+    );
+    onUpdateDb(loggedDb);
+    setDeleteConfirmId(null);
+    showToast('Examination routine deleted permanently.');
   };
 
   // Duplicate / Clone routine
@@ -618,7 +578,7 @@ export const ExamRoutineView: React.FC<ExamRoutineViewProps> = ({ db, onUpdateDb
             </div>
             <h3 className="text-base font-bold text-slate-900">Delete Examination Routine?</h3>
             <p className="text-xs text-slate-500 mt-1 mb-5">
-              This action will permanently delete this routine and all related subject schedule items from SQLite database.
+              This action will permanently delete this routine and all related subject schedule items.
             </p>
             <div className="flex items-center justify-center gap-3">
               <button
