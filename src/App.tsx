@@ -237,9 +237,17 @@ export default function App() {
 
     applyServerSync();
 
-    // Periodic sync every 6 seconds so scans from other devices stay merged and never revert to Absent
+    // Periodic sync every 6 seconds (pauses while typing in any input/textarea/select)
     const syncInterval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState !== 'visible') return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isEditing =
+        activeEl &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'SELECT' ||
+          activeEl.isContentEditable);
+      if (!isEditing) {
         applyServerSync();
       }
     }, 6000);
