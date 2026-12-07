@@ -68,12 +68,12 @@ import { calculateAllResults } from './resultEngine';
 // ==========================================
 
 export async function fetchStudentsFromTurso(): Promise<Student[] | null> {
-  // সার্ভারলেস নেটওয়ার্ক টাইমআউট এবং সকেট ফ্লাডিং ঠেকাতে সরাসরি লোকাল ডেটাবেস ব্যবহার
+  // সার্ভারলেস নেটওয়ার্ক টাইমআউট এবং সকেট ফ্লাডিং ঠেকাতে সরাসরি লোকাল ডেটাবেস ব্যবহার
   return null;
 }
 
 export async function saveStudentToTurso(student: Partial<Student>): Promise<void> {
-  // সিঙ্গেল স্টুডেন্ট ফেচ লুপ নিষ্ক্রিয় রাখা হয়েছে যাতে ETIMEDOUT তৈরি না হয়
+  // সিঙ্গেল স্টুডেন্ট ফেচ লুপ নিষ্ক্রিয় রাখা হয়েছে যাতে ETIMEDOUT তৈরি না হয়
 }
 
 export async function fetchAttendanceFromTurso(date?: string): Promise<AttendanceRecord[] | null> {
@@ -339,10 +339,25 @@ export function ensureDatabaseIntegrity(rawDb: any): AppDatabase {
     safeSchoolSettings.attendanceIntegrations = DEFAULT_ATTENDANCE_INTEGRATIONS;
   }
 
-  const safeWebsite = { ...initial.website, ...(db.website || {}) };
-  if (!safeWebsite.settings) {
-    safeWebsite.settings = initial.website.settings;
-  }
+  const rawWebsite = (db.website && typeof db.website === 'object') ? db.website : {};
+  const hasExistingWebsite = Object.keys(rawWebsite).length > 0;
+  const safeWebsite = hasExistingWebsite
+    ? {
+        ...initial.website,
+        ...rawWebsite,
+        settings: { ...initial.website.settings, ...(rawWebsite.settings || {}) },
+        principalMessage: { ...initial.website.principalMessage, ...(rawWebsite.principalMessage || {}) },
+        about: { ...initial.website.about, ...(rawWebsite.about || {}) },
+        banners: Array.isArray(rawWebsite.banners) ? rawWebsite.banners : initial.website.banners,
+        gallery: Array.isArray(rawWebsite.gallery) ? rawWebsite.gallery : initial.website.gallery,
+        faculty: Array.isArray(rawWebsite.faculty) ? rawWebsite.faculty : initial.website.faculty,
+        committee: Array.isArray(rawWebsite.committee) ? rawWebsite.committee : initial.website.committee,
+        notices: Array.isArray(rawWebsite.notices) ? rawWebsite.notices : initial.website.notices,
+        news: Array.isArray(rawWebsite.news) ? rawWebsite.news : initial.website.news,
+        awards: Array.isArray(rawWebsite.awards) ? rawWebsite.awards : initial.website.awards,
+        downloads: Array.isArray(rawWebsite.downloads) ? rawWebsite.downloads : initial.website.downloads,
+      }
+    : initial.website;
 
   return {
     ...initial,
@@ -902,7 +917,7 @@ export function loadDatabase(): AppDatabase {
 }
 
 /**
- * Persists data to browser localStorage and asynchronously to Node Server
+ * Persists data to browser localStorage and asynchronously to Server
  */
 export function saveDatabase(db: AppDatabase): void {
   try {
@@ -916,7 +931,7 @@ export function saveDatabase(db: AppDatabase): void {
       console.warn('LocalStorage limit reached or quota exceeded:', lsErr);
     }
 
-    // ২. ডুয়াল-হেডার সহ সার্ভার কল (স্টুডেন্ট লুপ বন্ধ রাখা হয়েছে ETIMEDOUT রোধ করতে)
+    // ২. ডুয়াল-হেডার সহ সার্ভার কল
     const token = getSessionToken();
     const headers: Record<string, string> = {
       'Content-Type': 'application/json'
@@ -1188,8 +1203,8 @@ export async function deleteStudentFromServer(
     const data = await res.json().catch(() => ({}));
     const errMsg = data.error || data.message || '';
 
-    // সার্ভারে আলাদা রো না থাকলে (404 বা not found) সেটিকে সফল ধরে নেওয়া হবে,
-    // যাতে /api/db সিঙ্কের মাধ্যমে মূল ডেটাবেস থেকে শিক্ষার্থীটি পরিষ্কারভাবে মুছে যায়।
+    // সার্ভারে আলাদা রো না থাকলে (404 বা not found) সেটিকে সফল ধরে নেওয়া হবে,
+    // যাতে /api/db সিঙ্কের মাধ্যমে মূল ডেটাবেস থেকে শিক্ষার্থীটি পরিষ্কারভাবে মুছে যায়।
     if (res.status === 404 || /not\s*found/i.test(errMsg)) {
       return {
         success: true,
