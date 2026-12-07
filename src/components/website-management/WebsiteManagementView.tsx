@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { AppDatabase } from '../../services/storage';
 import { compressImage } from '../../utils/imageCompressor';
-import { saveDatabase } from '../services/storage';
 import {
   WebsiteData,
   WebsiteBanner,
