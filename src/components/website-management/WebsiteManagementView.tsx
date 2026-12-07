@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { AppDatabase } from '../../services/storage';
 import { compressImage } from '../../utils/imageCompressor';
-import { saveDatabase } from '../services/storage';
 import {
   WebsiteData,
   WebsiteBanner,
@@ -142,7 +141,7 @@ export const WebsiteManagementView: React.FC<WebsiteManagementViewProps> = ({
       shortNameBn: db.website?.settings?.shortNameBn || '',
       motto: db.website?.settings?.motto || 'Knowledge, Character, Innovation, and Service',
       mottoBn: db.website?.settings?.mottoBn || '',
-      logoUrl: db.website?.settings?.logoUrl || db.schoolSettings?.logoUrl || '',
+  logoUrl: db.website?.settings?.logoUrl ?? db.schoolSettings?.logoUrl ?? '',
       faviconUrl: db.website?.settings?.faviconUrl || '',
       eiin: db.website?.settings?.eiin || db.schoolSettings?.eiin || '108245',
       establishedYear: db.website?.settings?.establishedYear || db.schoolSettings?.establishedYear || '1995',
@@ -198,7 +197,7 @@ export const WebsiteManagementView: React.FC<WebsiteManagementViewProps> = ({
       name: db.website?.principalMessage?.name || 'Prof. Dr. Mohammad Rafiqul Islam',
       designation: db.website?.principalMessage?.designation || 'Principal & Head of Institution (M.Sc, M.Ed, Ph.D)',
       qualification: db.website?.principalMessage?.qualification || 'Ph.D. in Educational Leadership (DU), M.Sc. in Physics',
-      photoUrl: db.website?.principalMessage?.photoUrl || 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=500&auto=format&fit=crop&q=80',
+     photoUrl: db.website?.principalMessage?.photoUrl ?? '',
       quote: db.website?.principalMessage?.quote || 'Education is not merely the transmission of facts, but the ignition of curiosity, character, and empathy in young minds.',
       content: db.website?.principalMessage?.content || db.website?.principalMessage?.message || '',
       message: db.website?.principalMessage?.message || db.website?.principalMessage?.content || '',
@@ -286,7 +285,7 @@ export const WebsiteManagementView: React.FC<WebsiteManagementViewProps> = ({
       website: updatedWebsite,
       schoolSettings: {
         ...db.schoolSettings,
-        ...(updatedWebsite.settings.logoUrl ? { logoUrl: updatedWebsite.settings.logoUrl } : {}),
+      logoUrl: updatedWebsite.settings.logoUrl || '',
         ...(updatedWebsite.settings.schoolName ? { nameEn: updatedWebsite.settings.schoolName } : {}),
         ...(updatedWebsite.settings.phone ? { phone: updatedWebsite.settings.phone } : {}),
         ...(updatedWebsite.settings.email ? { email: updatedWebsite.settings.email } : {}),
