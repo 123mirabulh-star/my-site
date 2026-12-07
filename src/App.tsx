@@ -83,6 +83,7 @@ export default function App() {
   const [db, setDb] = useState<AppDatabase>(() => ensureDatabaseIntegrity(loadDatabase()));
   const dbRef = useRef<AppDatabase>(db);
   dbRef.current = db;
+  const lastLocalSaveRef = useRef<number>(0);
 
   const [viewMode, setViewMode] = useState<'website' | 'portal' | 'auth' | 'scanner' | 'careers' | 'job_admit'>(() => {
     if (typeof window !== 'undefined') {
@@ -188,6 +189,8 @@ export default function App() {
         ]);
 
         if (!isMounted) return;
+        // Skip overwriting local state if a save just happened within the last 10 seconds
+        if (Date.now() - lastLocalSaveRef.current < 10000) return;
 
         setDb(prev => {
           const baseDb: AppDatabase =
@@ -237,9 +240,11 @@ export default function App() {
 
     applyServerSync();
 
-    // Periodic sync every 6 seconds (pauses while typing in any input/textarea/select)
+    // Periodic sync every 6 seconds (pauses while typing or within 10s of saving)
     const syncInterval = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastLocalSaveRef.current < 10000) return;
+
       const activeEl = document.activeElement as HTMLElement | null;
       const isEditing =
         activeEl &&
@@ -346,6 +351,7 @@ export default function App() {
   const [intendedDestination, setIntendedDestination] = useState<NavItemKey | null>(null);
 
   const handleUpdateDb = (updated: AppDatabase) => {
+    lastLocalSaveRef.current = Date.now();
     setDb(prev => {
       const mergedAttendance = mergeAttendanceRecords(prev.attendance || [], updated.attendance || []);
       const safe = ensureDatabaseIntegrity({
