@@ -14,6 +14,7 @@ import {
   HardDrive
 } from 'lucide-react';
 import { uploadFileToServer, deleteUploadedFile } from '../../services/fileUpload';
+import { compressImage } from '../../utils/imageCompressor';
 
 interface DeviceFileUploadProps {
   label: string;
@@ -54,7 +55,6 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
   const [urlInput, setUrlInput] = useState<string>(value || '');
   const [imageError, setImageError] = useState(false);
 
-  // Default accept attributes
   const acceptedFormats = accept || (fileType === 'image'
     ? '.jpg,.jpeg,.png,.webp,.gif,.svg,image/jpeg,image/png,image/webp'
     : '.pdf,.doc,.docx,.xls,.xlsx,application/pdf');
@@ -69,6 +69,26 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
     setImageError(false);
 
     try {
+      // ছবির ক্ষেত্রে Cloudflare Workers-এ স্থায়ী সংরক্ষণের জন্য সরাসরি কম্প্রেস করে Base64 তৈরি করা
+      if (fileType === 'image') {
+        const compressedDataUrl = await compressImage(file, 800, 600, 0.78);
+        const sizeInKb = Math.round((compressedDataUrl.length * 3) / 4 / 1024);
+        const formattedSize = `${sizeInKb} KB`;
+
+        setCurrentFileName(file.name);
+        setCurrentFileSize(formattedSize);
+        setUploadSuccess(true);
+        setUrlInput('');
+        onChange(compressedDataUrl, {
+          fileName: file.name,
+          fileSize: formattedSize,
+          fileType: file.name.split('.').pop()?.toUpperCase() || 'IMAGE'
+        });
+        setTimeout(() => setUploadSuccess(false), 3000);
+        return;
+      }
+
+      // ডকুমেন্টের ক্ষেত্রে সার্ভার আপলোড অথবা ফাইল রিডার ফলব্যাক
       const res = await uploadFileToServer(file);
       if (res.success && res.url) {
         setCurrentFileName(res.fileName);
@@ -78,14 +98,34 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
         onChange(res.url, {
           fileName: res.fileName,
           fileSize: res.fileSize,
-          fileType: file.name.split('.').pop()?.toUpperCase() || (fileType === 'image' ? 'IMAGE' : 'PDF')
+          fileType: file.name.split('.').pop()?.toUpperCase() || 'PDF'
         });
         setTimeout(() => setUploadSuccess(false), 3000);
       } else {
-        setUploadError(res.error || 'Failed to upload file from device');
+        // সার্ভারলেস এনভায়রনমেন্টে ছোট PDF/ডকুমেন্টের জন্য Data URL ফলব্যাক
+        if (file.size <= 2 * 1024 * 1024) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const dataUrl = reader.result as string;
+            const sizeInKb = `${Math.round(file.size / 1024)} KB`;
+            setCurrentFileName(file.name);
+            setCurrentFileSize(sizeInKb);
+            setUploadSuccess(true);
+            onChange(dataUrl, {
+              fileName: file.name,
+              fileSize: sizeInKb,
+              fileType: file.name.split('.').pop()?.toUpperCase() || 'PDF'
+            });
+            setTimeout(() => setUploadSuccess(false), 3000);
+          };
+          reader.onerror = () => setUploadError('Failed to read file from device.');
+          reader.readAsDataURL(file);
+        } else {
+          setUploadError(res.error || 'Document exceeds 2MB serverless limit. Please paste an external PDF link.');
+        }
       }
     } catch (err: any) {
-      setUploadError(err.message || 'Error occurred while reading the file');
+      setUploadError(err.message || 'Error occurred while processing the file');
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) {
@@ -134,11 +174,10 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
     fileInputRef.current?.click();
   };
 
-  const isServerUpload = value && value.startsWith('/uploads/');
+  const isEmbeddedOrServerUpload = value && (value.startsWith('/uploads/') || value.startsWith('data:'));
 
   return (
     <div className={`space-y-2.5 ${className}`}>
-      {/* Hidden Native File Input */}
       <input
         ref={fileInputRef}
         type="file"
@@ -147,18 +186,16 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
         className="hidden"
       />
 
-      {/* Control Label and Mode Selector */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
           {label} {required && <span className="text-rose-500">*</span>}
         </label>
 
-        {/* Dual Mode Switcher Tabs */}
         <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
           <button
             type="button"
             onClick={() => setInputMode('upload')}
-            className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition flex items-center gap-1.5 ${
+            className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition flex items-center gap-1.5 cursor-pointer ${
               inputMode === 'upload'
                 ? 'bg-white text-blue-700 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -170,7 +207,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
           <button
             type="button"
             onClick={() => setInputMode('url')}
-            className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition flex items-center gap-1.5 ${
+            className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition flex items-center gap-1.5 cursor-pointer ${
               inputMode === 'url'
                 ? 'bg-white text-blue-700 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -182,7 +219,6 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
         </div>
       </div>
 
-      {/* Mode A: URL input field */}
       {inputMode === 'url' && (
         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
           <div className="flex items-center justify-between">
@@ -198,7 +234,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
           <div className="flex gap-2">
             <input
               type="url"
-              value={urlInput}
+              value={urlInput.startsWith('data:') ? '' : urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder="https://images.unsplash.com/... or https://domain.com/file.jpg"
               className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white text-slate-800 focus:ring-2 focus:ring-blue-500 font-mono"
@@ -206,7 +242,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
             <button
               type="button"
               onClick={handleApplyUrl}
-              className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs transition shrink-0"
+              className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs transition shrink-0 cursor-pointer"
             >
               Apply & Preview
             </button>
@@ -214,7 +250,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
               <button
                 type="button"
                 onClick={handleRemove}
-                className="px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 border border-rose-200 rounded-lg transition shrink-0"
+                className="px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 border border-rose-200 rounded-lg transition shrink-0 cursor-pointer"
               >
                 Clear
               </button>
@@ -223,11 +259,9 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
         </div>
       )}
 
-      {/* Upload Box / Preview Area */}
       {value ? (
         <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-xs space-y-3">
           {fileType === 'image' ? (
-            /* Image Preview */
             <div className="space-y-2">
               <div className={`relative ${previewHeightClass} rounded-lg overflow-hidden bg-slate-100 border border-slate-200 group flex items-center justify-center`}>
                 {!imageError ? (
@@ -245,21 +279,22 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
                   </div>
                 )}
 
-                {/* Hover overlay with action buttons */}
                 <div className="absolute inset-0 bg-slate-950/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                  <a
-                    href={value}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="p-2 bg-white text-slate-800 rounded-lg hover:bg-slate-100 shadow transition"
-                    title="View Full Image in New Tab"
-                  >
-                    <Eye className="w-4 h-4" />
-                  </a>
+                  {!value.startsWith('data:') && (
+                    <a
+                      href={value}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-2 bg-white text-slate-800 rounded-lg hover:bg-slate-100 shadow transition"
+                      title="View Full Image in New Tab"
+                    >
+                      <Eye className="w-4 h-4" />
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={openPicker}
-                    className="px-3 py-1.5 bg-blue-600 text-white text-xs font-bold rounded-lg hover:bg-blue-700 shadow transition flex items-center gap-1.5"
+                    className="px-3 py-1.5 bg-blue-600 text-white text-xs font-bold rounded-lg hover:bg-blue-700 shadow transition flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     Replace from Device
@@ -267,7 +302,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
                   <button
                     type="button"
                     onClick={handleRemove}
-                    className="p-2 bg-rose-600 text-white rounded-lg hover:bg-rose-700 shadow transition"
+                    className="p-2 bg-rose-600 text-white rounded-lg hover:bg-rose-700 shadow transition cursor-pointer"
                     title="Remove Image"
                   >
                     <X className="w-4 h-4" />
@@ -275,16 +310,15 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
                 </div>
               </div>
 
-              {/* Status and metadata footer */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-1">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                    isServerUpload ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
+                    isEmbeddedOrServerUpload ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
                   }`}>
-                    {isServerUpload ? 'STORED ON SERVER' : 'EXTERNAL URL'}
+                    {isEmbeddedOrServerUpload ? 'CLOUD DATABASE READY' : 'EXTERNAL URL'}
                   </span>
                   <span className="truncate max-w-[200px] sm:max-w-[300px] font-mono text-[11px] text-slate-700">
-                    {currentFileName || value.split('/').pop() || 'Image uploaded'}
+                    {currentFileName || (value.startsWith('data:') ? 'Compressed Image' : value.split('/').pop()) || 'Image uploaded'}
                   </span>
                 </div>
 
@@ -292,7 +326,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
                   <button
                     type="button"
                     onClick={openPicker}
-                    className="text-blue-600 hover:text-blue-800 font-semibold"
+                    className="text-blue-600 hover:text-blue-800 font-semibold cursor-pointer"
                   >
                     Upload New
                   </button>
@@ -300,7 +334,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
                   <button
                     type="button"
                     onClick={handleRemove}
-                    className="text-rose-600 hover:text-rose-800 font-semibold"
+                    className="text-rose-600 hover:text-rose-800 font-semibold cursor-pointer"
                   >
                     Remove
                   </button>
@@ -308,7 +342,6 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
               </div>
             </div>
           ) : (
-            /* Document Preview */
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-lg bg-rose-500/10 text-rose-600 flex items-center justify-center shrink-0">
@@ -317,12 +350,12 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-xs text-slate-900 truncate block">
-                      {currentFileName || value.split('/').pop() || 'Attached Document'}
+                      {currentFileName || (value.startsWith('data:') ? 'Attached PDF Document' : value.split('/').pop()) || 'Attached Document'}
                     </span>
                     <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold shrink-0 ${
-                      isServerUpload ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'
+                      isEmbeddedOrServerUpload ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'
                     }`}>
-                      {isServerUpload ? 'SERVER UPLOAD' : 'ONLINE LINK'}
+                      {isEmbeddedOrServerUpload ? 'READY TO SAVE' : 'ONLINE LINK'}
                     </span>
                   </div>
                   <span className="text-[11px] text-slate-400 block font-mono">
@@ -334,6 +367,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
               <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
                 <a
                   href={value}
+                  download={currentFileName || 'document'}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-2.5 py-1 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded flex items-center gap-1 transition"
@@ -344,7 +378,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
                 <button
                   type="button"
                   onClick={openPicker}
-                  className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded flex items-center gap-1 transition"
+                  className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded flex items-center gap-1 transition cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Replace
@@ -352,7 +386,7 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
                 <button
                   type="button"
                   onClick={handleRemove}
-                  className="p-1 text-slate-400 hover:text-rose-600 rounded transition"
+                  className="p-1 text-slate-400 hover:text-rose-600 rounded transition cursor-pointer"
                   title="Remove Document"
                 >
                   <X className="w-4 h-4" />
@@ -362,7 +396,6 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
           )}
         </div>
       ) : (
-        /* Empty Upload Trigger Button */
         <div
           onClick={openPicker}
           className="border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-xl p-5 bg-slate-50/60 hover:bg-blue-50/30 transition-all cursor-pointer text-center group"
@@ -381,30 +414,28 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
             <div>
               <span className="text-xs font-bold text-blue-600 group-hover:text-blue-700">
                 {isUploading
-                  ? 'Uploading to Server Storage...'
+                  ? 'Optimizing & Preparing Image...'
                   : fileType === 'image'
                   ? 'Click to Select Image from Device'
                   : 'Click to Select Document from Device'}
               </span>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 {helperText || (fileType === 'image'
-                  ? 'Supports JPG, PNG, WebP, SVG (Max 25MB) or enter URL above'
-                  : 'Supports PDF, Word DOC/DOCX, Excel XLSX (Max 25MB) or enter URL above')}
+                  ? 'Supports JPG, PNG, WebP, SVG or enter URL above'
+                  : 'Supports PDF, Word DOC/DOCX, Excel XLSX (Max 2MB) or enter URL above')}
               </p>
             </div>
           </div>
         </div>
       )}
 
-      {/* Uploading progress indicator */}
       {isUploading && (
         <div className="flex items-center gap-2 text-xs text-blue-600 bg-blue-50 p-2 rounded-lg font-medium">
           <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-          <span>Processing and securely storing file on server...</span>
+          <span>Compressing and preparing file for cloud database...</span>
         </div>
       )}
 
-      {/* Upload Error */}
       {uploadError && (
         <div className="flex items-center gap-2 text-xs text-rose-700 bg-rose-50 p-2 rounded-lg font-medium border border-rose-200">
           <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -412,11 +443,10 @@ export const DeviceFileUpload: React.FC<DeviceFileUploadProps> = ({
         </div>
       )}
 
-      {/* Upload Success */}
       {uploadSuccess && (
         <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 p-2 rounded-lg font-medium border border-emerald-200">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>File successfully stored on persistent server storage!</span>
+          <span>File optimized and ready! Click Save to store permanently.</span>
         </div>
       )}
     </div>
