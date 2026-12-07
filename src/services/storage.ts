@@ -60,7 +60,7 @@ import {
   DEFAULT_ATTENDANCE_INTEGRATIONS,
   INITIAL_EXAM_ROUTINES
 } from '../data/initialData';
-import { INITIAL_WEBSITE_DATA, INITIAL_WEBSITE_NAVIGATION } from '../data/initialWebsiteData';
+import { INITIAL_WEBSITE_DATA } from '../data/initialWebsiteData';
 import { calculateAllResults } from './resultEngine';
 
 // ==========================================
@@ -364,36 +364,36 @@ export function ensureDatabaseIntegrity(rawDb: any): AppDatabase {
     ...db,
     schoolSettings: safeSchoolSettings,
     academicYears: Array.isArray(db.academicYears) && db.academicYears.length > 0 ? db.academicYears : initial.academicYears,
-    classes: (Array.isArray(db.classes) && db.classes.length > 0 ? db.classes : initial.classes).map((c: any) => ({
+    classes: (Array.isArray(db.classes) ? db.classes : initial.classes).map((c: any) => ({
       ...c,
       nameEn: c.nameEn || c.name || 'Class',
       name: c.name || c.nameEn || 'Class'
     })),
-    sections: (Array.isArray(db.sections) && db.sections.length > 0 ? db.sections : initial.sections).map((s: any) => ({
+    sections: (Array.isArray(db.sections) ? db.sections : initial.sections).map((s: any) => ({
       ...s,
       name: s.name || s.nameEn || 'Section',
       nameEn: s.nameEn || s.name || 'Section'
     })),
-    subjects: Array.isArray(db.subjects) && db.subjects.length > 0 ? db.subjects : initial.subjects,
+    subjects: Array.isArray(db.subjects) ? db.subjects : initial.subjects,
     subjectAssignments: Array.isArray(db.subjectAssignments) ? db.subjectAssignments : (initial.subjectAssignments || []),
     gradingPolicy: db.gradingPolicy || initial.gradingPolicy,
-    conversionRules: Array.isArray(db.conversionRules) && db.conversionRules.length > 0 ? db.conversionRules : initial.conversionRules,
+    conversionRules: Array.isArray(db.conversionRules) ? db.conversionRules : initial.conversionRules,
     students: Array.isArray(db.students) ? db.students : [],
     teachers: Array.isArray(db.teachers) ? db.teachers : [],
     staff: Array.isArray(db.staff) ? db.staff : [],
     examinations: Array.isArray(db.examinations) ? db.examinations : [],
     marks: Array.isArray(db.marks) ? db.marks : [],
     results: Array.isArray(db.results) ? db.results : [],
-    feeCategories: Array.isArray(db.feeCategories) && db.feeCategories.length > 0 ? db.feeCategories : initial.feeCategories,
+    feeCategories: Array.isArray(db.feeCategories) ? db.feeCategories : initial.feeCategories,
     feePayments: Array.isArray(db.feePayments) ? db.feePayments : [],
     transactions: Array.isArray(db.transactions) ? db.transactions : [],
     notices: Array.isArray(db.notices) ? db.notices : [],
     auditLogs: Array.isArray(db.auditLogs) ? db.auditLogs : [],
     users: enforceSingleSuperAdmin(Array.isArray(db.users) && db.users.length > 0 ? db.users : initial.users),
     accessRequests: Array.isArray(db.accessRequests) ? db.accessRequests : [],
-    shifts: Array.isArray(db.shifts) && db.shifts.length > 0 ? db.shifts : initial.shifts,
-    routines: Array.isArray(db.routines) && db.routines.length > 0 ? db.routines : initial.routines,
-    groups: Array.isArray(db.groups) && db.groups.length > 0 ? db.groups : initial.groups,
+    shifts: Array.isArray(db.shifts) ? db.shifts : initial.shifts,
+    routines: Array.isArray(db.routines) ? db.routines : initial.routines,
+    groups: Array.isArray(db.groups) ? db.groups : initial.groups,
     website: safeWebsite,
     attendance: Array.isArray(db.attendance) ? db.attendance : [],
     teacherAttendance: Array.isArray(db.teacherAttendance) ? db.teacherAttendance : [],
@@ -401,7 +401,7 @@ export function ensureDatabaseIntegrity(rawDb: any): AppDatabase {
     jobAdmitCards: Array.isArray(db.jobAdmitCards) ? db.jobAdmitCards : [],
     jobCirculars: Array.isArray(db.jobCirculars) ? db.jobCirculars : [],
     recruitmentSettings: db.recruitmentSettings || initial.recruitmentSettings,
-    examRoutines: Array.isArray(db.examRoutines) && db.examRoutines.length > 0 ? db.examRoutines : initial.examRoutines,
+    examRoutines: Array.isArray(db.examRoutines) ? db.examRoutines : initial.examRoutines,
     currentUser: db.currentUser || null,
     isAuthenticated: Boolean(db.isAuthenticated)
   };
@@ -993,9 +993,10 @@ export async function syncDatabaseFromServer(): Promise<AppDatabase | null> {
               ...(serverDb.schoolSettings || {}),
               logoUrl: safeLogo
             },
-            classes: (Array.isArray(serverDb.classes) && serverDb.classes.length > 0) ? serverDb.classes : local.classes,
-            sections: (Array.isArray(serverDb.sections) && serverDb.sections.length > 0) ? serverDb.sections : local.sections,
-            students: (Array.isArray(serverDb.students) && serverDb.students.length > 0) ? serverDb.students : local.students,
+            classes: Array.isArray(serverDb.classes) ? serverDb.classes : local.classes,
+            sections: Array.isArray(serverDb.sections) ? serverDb.sections : local.sections,
+            students: Array.isArray(serverDb.students) ? serverDb.students : local.students,
+            examRoutines: Array.isArray(serverDb.examRoutines) ? serverDb.examRoutines : local.examRoutines,
             currentUser: local.currentUser,
             isAuthenticated: local.isAuthenticated
           });
