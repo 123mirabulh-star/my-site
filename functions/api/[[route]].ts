@@ -400,7 +400,7 @@ async function getSession(c: any, supabase: SupabaseClient): Promise<ActiveSessi
 
     if (data) {
       if (Date.now() > Number(data.expires_at)) {
-        await supabase.from('sessions').delete().eq('token', token);
+        try { await supabase.from('sessions').delete().eq('token', token); } catch {}
         return null;
       }
       return {
@@ -427,7 +427,6 @@ async function getSession(c: any, supabase: SupabaseClient): Promise<ActiveSessi
       }
       return found;
     }
-    // যদি activeSessions-এ টোকেনটি আগে থেকেই রিমোটলি ডিলিট করা হয়ে থাকে, তবে বাতিল বলে গণ্য হবে
     if (activeList.length > 0) {
       return null;
     }
@@ -447,18 +446,20 @@ async function getSession(c: any, supabase: SupabaseClient): Promise<ActiveSessi
 }
 
 async function saveSession(supabase: SupabaseClient, session: ActiveSession): Promise<void> {
-  await supabase.from('sessions').upsert(
-    {
-      token: session.token,
-      user_id: session.userId,
-      username: session.username,
-      role: session.role,
-      full_name: session.fullName,
-      created_at: session.createdAt,
-      expires_at: session.createdAt + SESSION_MAX_AGE,
-    },
-    { onConflict: 'token' }
-  ).catch(() => {});
+  try {
+    await supabase.from('sessions').upsert(
+      {
+        token: session.token,
+        user_id: session.userId,
+        username: session.username,
+        role: session.role,
+        full_name: session.fullName,
+        created_at: session.createdAt,
+        expires_at: session.createdAt + SESSION_MAX_AGE,
+      },
+      { onConflict: 'token' }
+    );
+  } catch {}
 }
 
 // ============================================================================
@@ -767,7 +768,9 @@ app.delete('/auth/active-sessions/:token', async (c) => {
     }
 
     const targetToken = c.req.param('token');
-    await supabase.from('sessions').delete().eq('token', targetToken).catch(() => {});
+    try {
+      await supabase.from('sessions').delete().eq('token', targetToken);
+    } catch {}
 
     const db = await readMainDb(supabase);
     const list = Array.isArray(db.activeSessions) ? db.activeSessions : [];
@@ -833,7 +836,9 @@ app.post('/auth/logout', async (c) => {
     const token = extractToken(c);
     if (token) {
       const supabase = getSupabase(c.env);
-      await supabase.from('sessions').delete().eq('token', token).catch(() => {});
+      try {
+        await supabase.from('sessions').delete().eq('token', token);
+      } catch {}
       const db = await readMainDb(supabase);
       if (Array.isArray(db.activeSessions)) {
         db.activeSessions = db.activeSessions.filter((s: any) => s.token !== token);
@@ -987,7 +992,7 @@ app.post('/auth/forgot-password/reset', async (c) => {
     await writeMainDb(supabase, db);
 
     await supabase.from('password_reset_tokens').delete().eq('token', resetToken);
-    await supabase.from('sessions').delete().eq('user_id', record.user_id);
+    try { await supabase.from('sessions').delete().eq('user_id', record.user_id); } catch {}
 
     return c.json({ success: true, message: 'Your password has been reset successfully. Please log in with your new password.' });
   } catch (err: any) {
@@ -1847,7 +1852,7 @@ app.post('/verify-username-change', async (c) => {
     db.activeSessions = db.activeSessions.filter((s: any) => s.userId !== session.userId);
   }
   await writeMainDb(supabase, db);
-  await supabase.from('sessions').delete().eq('user_id', session.userId);
+  try { await supabase.from('sessions').delete().eq('user_id', session.userId); } catch {}
 
   return c.json({ success: true, message: 'Username successfully updated! Please log in with your new username.', new_username: nextUsername, newUsername: nextUsername });
 });
