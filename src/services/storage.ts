@@ -72,7 +72,7 @@ export async function fetchStudentsFromTurso(): Promise<Student[] | null> {
   return null;
 }
 
-export async function saveStudentToTurso(student: Partial<Student>): Promise<void> {
+export async function saveStudentToTurso(_student: Partial<Student>): Promise<void> {
   // সিঙ্গেল স্টুডেন্ট ফেচ লুপ নিষ্ক্রিয় রাখা হয়েছে যাতে ETIMEDOUT তৈরি না হয়
 }
 
@@ -359,6 +359,7 @@ export function ensureDatabaseIntegrity(rawDb: any): AppDatabase {
       }
     : initial.website;
 
+  // ডিলিট করলে খালি অ্যারে []-ই রাখা হবে; ডিফল্ট ডেটা দিয়ে আবার ভরা হবে না
   return {
     ...initial,
     ...db,
@@ -374,8 +375,8 @@ export function ensureDatabaseIntegrity(rawDb: any): AppDatabase {
       name: s.name || s.nameEn || 'Section',
       nameEn: s.nameEn || s.name || 'Section'
     })),
-    subjects: Array.isArray(db.subjects) ? db.subjects : initial.subjects,
-    subjectAssignments: Array.isArray(db.subjectAssignments) ? db.subjectAssignments : (initial.subjectAssignments || []),
+    subjects: Array.isArray(db.subjects) ? db.subjects : [],
+    subjectAssignments: Array.isArray(db.subjectAssignments) ? db.subjectAssignments : [],
     gradingPolicy: db.gradingPolicy || initial.gradingPolicy,
     conversionRules: Array.isArray(db.conversionRules) ? db.conversionRules : initial.conversionRules,
     students: Array.isArray(db.students) ? db.students : [],
@@ -392,7 +393,7 @@ export function ensureDatabaseIntegrity(rawDb: any): AppDatabase {
     users: enforceSingleSuperAdmin(Array.isArray(db.users) && db.users.length > 0 ? db.users : initial.users),
     accessRequests: Array.isArray(db.accessRequests) ? db.accessRequests : [],
     shifts: Array.isArray(db.shifts) ? db.shifts : initial.shifts,
-    routines: Array.isArray(db.routines) ? db.routines : initial.routines,
+    routines: Array.isArray(db.routines) ? db.routines : [],
     groups: Array.isArray(db.groups) ? db.groups : initial.groups,
     website: safeWebsite,
     attendance: Array.isArray(db.attendance) ? db.attendance : [],
@@ -401,7 +402,7 @@ export function ensureDatabaseIntegrity(rawDb: any): AppDatabase {
     jobAdmitCards: Array.isArray(db.jobAdmitCards) ? db.jobAdmitCards : [],
     jobCirculars: Array.isArray(db.jobCirculars) ? db.jobCirculars : [],
     recruitmentSettings: db.recruitmentSettings || initial.recruitmentSettings,
-    examRoutines: Array.isArray(db.examRoutines) ? db.examRoutines : initial.examRoutines,
+    examRoutines: Array.isArray(db.examRoutines) ? db.examRoutines : [],
     currentUser: db.currentUser || null,
     isAuthenticated: Boolean(db.isAuthenticated)
   };
@@ -959,7 +960,7 @@ export function saveDatabase(db: AppDatabase): void {
 }
 
 /**
- * Fetches latest state from server safely without overwriting local custom data
+ * Fetches latest state from server safely without restoring deleted defaults
  */
 export async function syncDatabaseFromServer(): Promise<AppDatabase | null> {
   try {
@@ -995,8 +996,12 @@ export async function syncDatabaseFromServer(): Promise<AppDatabase | null> {
             },
             classes: Array.isArray(serverDb.classes) ? serverDb.classes : local.classes,
             sections: Array.isArray(serverDb.sections) ? serverDb.sections : local.sections,
-            students: Array.isArray(serverDb.students) ? serverDb.students : local.students,
-            examRoutines: Array.isArray(serverDb.examRoutines) ? serverDb.examRoutines : local.examRoutines,
+            subjects: Array.isArray(serverDb.subjects) ? serverDb.subjects : [],
+            students: Array.isArray(serverDb.students) ? serverDb.students : [],
+            teachers: Array.isArray(serverDb.teachers) ? serverDb.teachers : [],
+            staff: Array.isArray(serverDb.staff) ? serverDb.staff : [],
+            examinations: Array.isArray(serverDb.examinations) ? serverDb.examinations : [],
+            examRoutines: Array.isArray(serverDb.examRoutines) ? serverDb.examRoutines : [],
             currentUser: local.currentUser,
             isAuthenticated: local.isAuthenticated
           });
