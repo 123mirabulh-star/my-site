@@ -210,11 +210,11 @@ export default function App() {
                     name: s.name || s.nameEn || 'Section',
                     nameEn: s.nameEn || s.name || 'Section'
                   })),
-                  subjects: (Array.isArray(serverDb.subjects) && serverDb.subjects.length > 0) ? serverDb.subjects : (prev.subjects || []),
-                  students: (Array.isArray(serverDb.students) && serverDb.students.length > 0) ? serverDb.students : (prev.students || []),
-                  teachers: (Array.isArray(serverDb.teachers) && serverDb.teachers.length > 0) ? serverDb.teachers : (prev.teachers || []),
-                  staff: (Array.isArray(serverDb.staff) && serverDb.staff.length > 0) ? serverDb.staff : (prev.staff || []),
-                  examinations: (Array.isArray(serverDb.examinations) && serverDb.examinations.length > 0) ? serverDb.examinations : (prev.examinations || []),
+                  subjects: Array.isArray(serverDb.subjects) ? serverDb.subjects : (prev.subjects || []),
+                  students: Array.isArray(serverDb.students) ? serverDb.students : (prev.students || []),
+                  teachers: Array.isArray(serverDb.teachers) ? serverDb.teachers : (prev.teachers || []),
+                  staff: Array.isArray(serverDb.staff) ? serverDb.staff : (prev.staff || []),
+                  examinations: Array.isArray(serverDb.examinations) ? serverDb.examinations : (prev.examinations || []),
                   groups: (Array.isArray(serverDb.groups) && serverDb.groups.length > 0) ? serverDb.groups : (prev.groups || []),
                   academicYears: (Array.isArray(serverDb.academicYears) && serverDb.academicYears.length > 0) ? serverDb.academicYears : (prev.academicYears || []),
                   currentUser: prev.currentUser,
@@ -233,7 +233,13 @@ export default function App() {
             attendance: mergeAttendanceRecords(baseDb.attendance || [], mergedAttendance)
           });
 
-          saveDatabase(merged);
+          try {
+            localStorage.setItem(
+              'ebiddalay_school_db_v3_en',
+              JSON.stringify({ ...merged, currentUser: null, isAuthenticated: false })
+            );
+          } catch {}
+
           return merged;
         });
       } catch {}
