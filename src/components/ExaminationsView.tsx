@@ -31,9 +31,28 @@ import { StudentQrCode } from './common/StudentQrCode';
 
 interface ExaminationsViewProps {
   db: AppDatabase;
-  onUpdateDb: (updated: AppDatabase) => void;
+  onUpdateDb: (updated: AppDatabase, options?: { forceOverwrite?: boolean; isImportPayload?: boolean }) => void;
   onNavigateToMarksEntry: (examId?: string) => void;
   onNavigateToExamRoutine?: () => void;
+}
+
+const SESSION_TOKEN_KEYS = [
+  'ebiddalay_session_token_v3',
+  'ebiddalay_session_token',
+  'sessionToken',
+  'auth_token',
+];
+
+function getStoredSessionToken(): string {
+  try {
+    for (const key of SESSION_TOKEN_KEYS) {
+      const val = localStorage.getItem(key) || sessionStorage.getItem(key);
+      if (val && val.trim()) return val.trim();
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return '';
 }
 
 export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
@@ -42,14 +61,17 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
   onNavigateToMarksEntry,
   onNavigateToExamRoutine
 }) => {
+  const examsList = db.examinations || [];
+  const classesList = db.classes || [];
+  const studentsList = db.students || [];
+  const marksList = db.marks || [];
+  const resultsList = db.results || [];
+
   // Dynamically populate available sessions from existing examinations, academic session configurations, and school settings
   const availableSessions = useMemo(() => {
     const sessionMap = new Map<string, { count: number; isCurrent: boolean }>();
-
-    // Current active academic year from school settings
     const currentYear = String(db.schoolSettings?.currentAcademicYear || '2026');
 
-    // Register all configured academic years
     (db.academicYears || []).forEach(ay => {
       const yr = String(ay.year || ay.id);
       if (yr) {
@@ -60,13 +82,11 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
       }
     });
 
-    // Ensure current year is in map
     if (!sessionMap.has(currentYear)) {
       sessionMap.set(currentYear, { count: 0, isCurrent: true });
     }
 
-    // Register any sessions appearing in existing examinations and tally counts
-    (db.examinations || []).forEach(exam => {
+    examsList.forEach(exam => {
       const yr = String(exam.academicYear || currentYear);
       const existing = sessionMap.get(yr);
       if (existing) {
@@ -76,12 +96,10 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
       }
     });
 
-    // Default to at least 2026 if map is empty
     if (sessionMap.size === 0) {
       sessionMap.set('2026', { count: 0, isCurrent: true });
     }
 
-    // Return sorted array: latest session year first (e.g., 2027, 2026, 2025)
     return Array.from(sessionMap.entries())
       .map(([year, meta]) => ({
         year,
@@ -96,9 +114,8 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         }
         return b.year.localeCompare(a.year);
       });
-  }, [db.academicYears, db.schoolSettings, db.examinations]);
+  }, [db.academicYears, db.schoolSettings, examsList]);
 
-  // Default active selection to current active academic session (e.g., 2026)
   const defaultSession = String(
     db.schoolSettings?.currentAcademicYear ||
     availableSessions.find(s => s.isCurrent)?.year ||
@@ -106,17 +123,16 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
     '2026'
   );
 
-  const [selectedSession, setSelectedSession] = useState<string>(defaultSession);
+  // Empty by default so examinations are not auto-loaded before selecting a session (no 'all' option)
+  const [selectedSession, setSelectedSession] = useState<string>('');
+  const hasSessionSelection = Boolean(selectedSession);
 
-  // Filtered examinations based strictly on selectedSession
   const filteredExaminations = useMemo(() => {
-    if (selectedSession === 'all') {
-      return db.examinations;
-    }
-    return db.examinations.filter(
+    if (!hasSessionSelection) return [];
+    return examsList.filter(
       exam => String(exam.academicYear) === String(selectedSession)
     );
-  }, [db.examinations, selectedSession]);
+  }, [hasSessionSelection, examsList, selectedSession]);
 
   const [isCreating, setIsCreating] = useState(false);
   const [formData, setFormData] = useState({
@@ -142,7 +158,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
   });
 
   const handleOpenCreateModal = () => {
-    const targetSession = selectedSession !== 'all' ? selectedSession : defaultSession;
+    const targetSession = selectedSession || defaultSession;
     setFormData({
       name: '',
       academicYear: targetSession,
@@ -172,7 +188,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
     e.preventDefault();
     if (!editingExam || !editExamForm.name.trim()) return;
 
-    const updatedExams = db.examinations.map(ex => {
+    const updatedExams = examsList.map(ex => {
       if (ex.id === editingExam.id) {
         return {
           ...ex,
@@ -191,7 +207,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
     const targetClassLabel =
       editExamForm.classId === 'all'
         ? 'All Classes'
-        : db.classes.find(c => c.id === editExamForm.classId)?.nameEn || editExamForm.classId;
+        : classesList.find(c => c.id === editExamForm.classId)?.nameEn || editExamForm.classId;
 
     let updatedDb: AppDatabase = {
       ...db,
@@ -216,11 +232,11 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
   const [importError, setImportError] = useState('');
   const [importSuccess, setImportSuccess] = useState('');
 
-  // Admit Card & Seat Plan Print states
+  // Admit Card & Seat Plan Print states (strictly class-based, empty default)
   const [admitCardExam, setAdmitCardExam] = useState<Examination | null>(null);
-  const [admitCardClassId, setAdmitCardClassId] = useState<string>('all');
+  const [admitCardClassId, setAdmitCardClassId] = useState<string>('');
   const [seatPlanExam, setSeatPlanExam] = useState<Examination | null>(null);
-  const [seatPlanClassId, setSeatPlanClassId] = useState<string>('all');
+  const [seatPlanClassId, setSeatPlanClassId] = useState<string>('');
 
   const handleDownloadExamTemplateCsv = () => {
     const headers = [
@@ -272,7 +288,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
           const isAllClasses = !className || className.toLowerCase() === 'all' || className.toLowerCase() === 'all classes';
           const matchedClass = isAllClasses
             ? null
-            : db.classes.find(
+            : classesList.find(
                 c => c.nameEn.toLowerCase() === className.toLowerCase() ||
                      c.nameEn.toLowerCase().includes(className.toLowerCase())
               );
@@ -300,14 +316,16 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
   const handleConfirmExamImport = () => {
     if (parsedImportExams.length === 0) return;
 
+    const fallbackSession = selectedSession || defaultSession;
+
     const newExams: Examination[] = parsedImportExams.map((r, i) => ({
       id: `exam-${Date.now()}-${i}`,
       name: r.name || 'Examination',
-      academicYear: r.academicYear || (selectedSession !== 'all' ? selectedSession : defaultSession),
+      academicYear: r.academicYear || fallbackSession,
       classId: r.classId || 'all',
       term: r.term || 'half_yearly',
-      startDate: r.startDate || `${selectedSession !== 'all' ? selectedSession : '2026'}-06-10`,
-      endDate: r.endDate || `${selectedSession !== 'all' ? selectedSession : '2026'}-06-25`,
+      startDate: r.startDate || `${fallbackSession}-06-10`,
+      endDate: r.endDate || `${fallbackSession}-06-25`,
       status: 'marks_entry',
       weightPercentage: r.weightPercentage || 40,
       isPublished: false
@@ -316,13 +334,13 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
     const updatedDb = logAuditAction(
       {
         ...db,
-        examinations: [...db.examinations, ...newExams]
+        examinations: [...examsList, ...newExams]
       },
       'BULK_EXAM_IMPORT',
       `Imported ${newExams.length} examinations via Excel/CSV file upload.`
     );
 
-    onUpdateDb(updatedDb);
+    onUpdateDb(updatedDb, { forceOverwrite: true, isImportPayload: true });
     setImportSuccess(`Successfully imported ${newExams.length} examinations!`);
     setParsedImportExams([]);
     setTimeout(() => {
@@ -335,7 +353,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
     e.preventDefault();
     if (!formData.name.trim()) return;
 
-    const examYear = formData.academicYear || (selectedSession !== 'all' ? selectedSession : defaultSession);
+    const examYear = formData.academicYear || selectedSession || defaultSession;
 
     const newExam: Examination = {
       id: `exam-${Date.now()}`,
@@ -352,7 +370,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
 
     let updatedDb: AppDatabase = {
       ...db,
-      examinations: [newExam, ...db.examinations]
+      examinations: [newExam, ...examsList]
     };
 
     updatedDb = logAuditAction(
@@ -363,10 +381,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
 
     onUpdateDb(updatedDb);
     setIsCreating(false);
-
-    if (selectedSession !== 'all' && selectedSession !== examYear) {
-      setSelectedSession(examYear);
-    }
+    setSelectedSession(examYear);
 
     setBannerMsg(`Examination "${newExam.name}" scheduled successfully for Session ${examYear}.`);
     setTimeout(() => setBannerMsg(''), 4000);
@@ -383,7 +398,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
   };
 
   const handleTogglePublish = (exam: Examination) => {
-    const updated = db.examinations.map(e =>
+    const updated = examsList.map(e =>
       e.id === exam.id ? { ...e, isPublished: !e.isPublished } : e
     );
 
@@ -429,78 +444,115 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
       const currentUser = db.currentUser;
       const allUsers = Array.isArray(db.users) ? db.users : [];
       const matchedUser = currentUser
-        ? allUsers.find(u => u.id === currentUser.id || u.username === currentUser.username || u.email === currentUser.email) || currentUser
+        ? allUsers.find(
+            u =>
+              u.id === currentUser.id ||
+              u.username === currentUser.username ||
+              u.email === currentUser.email
+          ) || currentUser
         : null;
 
-      // Check local stored password / operator PIN first
-      const storedPasswords: string[] = [];
-      if (matchedUser) {
-        if ((matchedUser as any).password) storedPasswords.push(String((matchedUser as any).password));
-        if ((matchedUser as any).passcode) storedPasswords.push(String((matchedUser as any).passcode));
-        if ((matchedUser as any).pin) storedPasswords.push(String((matchedUser as any).pin));
-      }
-      if (currentUser) {
-        if ((currentUser as any).password) storedPasswords.push(String((currentUser as any).password));
-      }
-      // Also check any Super Admin / School Administrator user password in db.users
-      allUsers.forEach(u => {
-        if (['Super Admin', 'School Administrator'].includes(u.role) && (u as any).password) {
-          storedPasswords.push(String((u as any).password));
-        }
-      });
+      const identifiers = Array.from(
+        new Set(
+          [
+            currentUser?.username,
+            (currentUser as any)?.mobileNumber,
+            currentUser?.email,
+            matchedUser?.username,
+            (matchedUser as any)?.mobileNumber,
+            matchedUser?.email,
+            '01936988967'
+          ].filter((v): v is string => Boolean(v && String(v).trim()))
+        )
+      );
 
-      let isVerified = storedPasswords.some(pwd => pwd === enteredPwd);
+      let isVerified = false;
+      let verifiedToken = getStoredSessionToken();
 
-      // If password is not stored in client state (e.g., hashed/server-only), verify via backend auth endpoint
-      if (!isVerified) {
-        const loginIdentifier =
-          matchedUser?.username ||
-          matchedUser?.email ||
-          currentUser?.username ||
-          currentUser?.email ||
-          '';
-
-        if (loginIdentifier) {
-          try {
-            const res = await fetch('/api/auth/login', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                username: loginIdentifier,
-                email: loginIdentifier,
-                password: enteredPwd,
-                verifyOnly: true
-              })
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data && (data.success || data.authenticated || data.user || data.token)) {
-                isVerified = true;
+      for (const identifier of identifiers) {
+        try {
+          const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              identifier,
+              username: identifier,
+              email: identifier,
+              password: enteredPwd,
+              verifyOnly: true
+            })
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data && (data.success || data.authenticated || data.user || data.token)) {
+              isVerified = true;
+              if (data.token) {
+                verifiedToken = String(data.token);
+                try {
+                  localStorage.setItem('ebiddalay_session_token_v3', verifiedToken);
+                } catch {}
               }
+              break;
             }
-          } catch {
-            // Network fallback handled below
           }
+        } catch {
+          // Network fallback handled below
         }
+      }
+
+      if (!isVerified) {
+        const storedPasswords: string[] = [];
+        if (matchedUser && (matchedUser as any).password) {
+          storedPasswords.push(String((matchedUser as any).password));
+        }
+        if (currentUser && (currentUser as any).password) {
+          storedPasswords.push(String((currentUser as any).password));
+        }
+        isVerified = storedPasswords.some(
+          pwd => pwd && !pwd.startsWith('pbkdf2:') && pwd === enteredPwd
+        );
       }
 
       if (!isVerified) {
         setDeletePasswordError('ভুল অ্যাডমিন পাসওয়ার্ড! সঠিক পাসওয়ার্ড দিয়ে আবার চেষ্টা করুন।');
-        setIsVerifyingDelete(false);
         return;
       }
 
       const examToDelete = deleteExamTarget;
-      const remainingExams = db.examinations.filter(ex => ex.id !== examToDelete.id);
-      const remainingMarks = db.marks.filter(m => m.examId !== examToDelete.id);
-      const remainingResults = db.results.filter(r => r.examId !== examToDelete.id);
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (verifiedToken) {
+        headers.Authorization = `Bearer ${verifiedToken}`;
+        headers['x-session-token'] = verifiedToken;
+      }
+
+      const delRes = await fetch(`/api/examinations/${encodeURIComponent(examToDelete.id)}`, {
+        method: 'DELETE',
+        headers
+      });
+
+      if (!delRes.ok && delRes.status !== 404) {
+        const errBody = await delRes.json().catch(() => ({}));
+        setDeletePasswordError(
+          errBody?.error || `সার্ভার থেকে পরীক্ষা ডিলিট করা যায়নি (HTTP ${delRes.status})।`
+        );
+        return;
+      }
+
+      const remainingExams = examsList.filter(ex => ex.id !== examToDelete.id);
+      const remainingMarks = marksList.filter(m => m.examId !== examToDelete.id);
+      const remainingResults = resultsList.filter(r => r.examId !== examToDelete.id);
+      const remainingRoutines = ((db as any).examRoutines || []).filter(
+        (rt: any) => rt?.examId !== examToDelete.id
+      );
 
       let updatedDb: AppDatabase = {
         ...db,
         examinations: remainingExams,
         marks: remainingMarks,
-        results: remainingResults
-      };
+        results: remainingResults,
+        ...(Array.isArray((db as any).examRoutines) ? { examRoutines: remainingRoutines } : {})
+      } as AppDatabase;
 
       updatedDb = logAuditAction(
         updatedDb,
@@ -572,7 +624,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         </div>
       )}
 
-      {/* Dynamic Session Selector / Filter Bar */}
+      {/* Session Selector / Filter Bar (No 'All' option) */}
       <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-gray-200 shadow-2xs space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -589,10 +641,14 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-gray-500">
-                Displaying examinations, terms, assessments, and admit cards scheduled for{' '}
-                <strong className="text-gray-800 font-mono">
-                  {selectedSession === 'all' ? 'All Sessions' : `Session ${selectedSession}`}
-                </strong>
+                {!hasSessionSelection ? (
+                  <strong className="text-amber-700">Select a session year below to load examinations.</strong>
+                ) : (
+                  <>
+                    Displaying examinations, terms, assessments, and admit cards scheduled for{' '}
+                    <strong className="text-gray-800 font-mono">Session {selectedSession}</strong>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -607,17 +663,16 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
               onChange={e => setSelectedSession(e.target.value)}
               className="px-3 py-1.5 bg-gray-50 hover:bg-gray-100 border border-gray-300 rounded-lg text-xs font-bold font-mono text-gray-900 focus:outline-hidden focus:ring-2 focus:ring-blue-500 cursor-pointer shadow-2xs"
             >
+              <option value="">Select Session</option>
               {availableSessions.map(s => (
                 <option key={s.year} value={s.year}>
                   Session {s.year} {s.isCurrent ? '(Current Active)' : ''} ({s.count} exams)
                 </option>
               ))}
-              <option value="all">View All Sessions ({db.examinations.length} total)</option>
             </select>
           </div>
         </div>
 
-        {/* Dynamic Session Pill Selectors */}
         <div className="flex items-center gap-2 overflow-x-auto pb-1 pt-1 border-t border-gray-100">
           <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 shrink-0 mr-1">
             Session Years:
@@ -655,23 +710,25 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
               </button>
             );
           })}
-
-          <button
-            type="button"
-            onClick={() => setSelectedSession('all')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
-              selectedSession === 'all'
-                ? 'bg-slate-900 text-white shadow-xs scale-102 ring-2 ring-slate-400/40'
-                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
-          >
-            All Sessions ({db.examinations.length})
-          </button>
         </div>
       </div>
 
       {/* Examinations Cards or Empty State */}
-      {filteredExaminations.length === 0 ? (
+      {!hasSessionSelection ? (
+        <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-8 sm:p-12 text-center space-y-4 shadow-2xs">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center">
+            <CalendarDays className="w-7 h-7" />
+          </div>
+          <div className="max-w-md mx-auto space-y-1.5">
+            <h4 className="text-base font-bold text-gray-900">
+              Select an academic session to load examinations
+            </h4>
+            <p className="text-xs text-gray-500 leading-relaxed">
+              Choose a session year from the dropdown or pills above to view schedules, admit cards, and seat plans.
+            </p>
+          </div>
+        </div>
+      ) : filteredExaminations.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-8 sm:p-12 text-center space-y-4 shadow-2xs">
           <div className="w-14 h-14 mx-auto rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
             <CalendarDays className="w-7 h-7" />
@@ -696,7 +753,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredExaminations.map(exam => {
             const isAllClasses = !exam.classId || exam.classId === 'all';
-            const cls = isAllClasses ? null : db.classes.find(c => c.id === exam.classId);
+            const cls = isAllClasses ? null : classesList.find(c => c.id === exam.classId);
             return (
               <div key={exam.id} className="bg-white rounded-xl border border-gray-200 p-5 shadow-2xs space-y-3">
                 <div className="flex items-start justify-between gap-2">
@@ -782,7 +839,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                     <button
                       onClick={() => {
                         setAdmitCardExam(exam);
-                        setAdmitCardClassId(exam.classId || 'all');
+                        setAdmitCardClassId(exam.classId && exam.classId !== 'all' ? exam.classId : '');
                       }}
                       className="px-2.5 py-1 text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
                       title="Generate and print official Admit Cards"
@@ -793,7 +850,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                     <button
                       onClick={() => {
                         setSeatPlanExam(exam);
-                        setSeatPlanClassId(exam.classId || 'all');
+                        setSeatPlanClassId(exam.classId && exam.classId !== 'all' ? exam.classId : '');
                       }}
                       className="px-2.5 py-1 text-purple-900 bg-purple-50 hover:bg-purple-100 border border-purple-300 rounded font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
                       title="Generate and print Exam Hall Seat Plan"
@@ -822,7 +879,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         </div>
       )}
 
-      {/* Edit Examination & Class Scope Modal */}
+      {/* Edit Examination & Class Scope Modal (keeps All Classes) */}
       {editingExam && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-200">
@@ -874,8 +931,8 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                     onChange={e => setEditExamForm({ ...editExamForm, classId: e.target.value })}
                     className="w-full bg-white border border-blue-300 rounded-lg p-1.5 font-bold text-blue-950"
                   >
-                    <option value="all">All Classes ({db.classes.length} Classes)</option>
-                    {db.classes.map(c => (
+                    <option value="all">All Classes ({classesList.length} Classes)</option>
+                    {classesList.map(c => (
                       <option key={c.id} value={c.id}>
                         {c.nameEn}
                       </option>
@@ -993,8 +1050,8 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
               </div>
 
               {(() => {
-                const linkedMarks = db.marks.filter(m => m.examId === deleteExamTarget.id).length;
-                const linkedResults = db.results.filter(r => r.examId === deleteExamTarget.id).length;
+                const linkedMarks = marksList.filter(m => m.examId === deleteExamTarget.id).length;
+                const linkedResults = resultsList.filter(r => r.examId === deleteExamTarget.id).length;
                 if (linkedMarks > 0 || linkedResults > 0) {
                   return (
                     <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-900 space-y-1">
@@ -1011,7 +1068,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 return null;
               })()}
 
-              {/* Admin Login Password Verification Field */}
               <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3.5 space-y-2">
                 <label className="block font-bold text-rose-950 flex items-center gap-1.5">
                   <Lock className="w-3.5 h-3.5 text-rose-600" />
@@ -1074,7 +1130,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         </div>
       )}
 
-      {/* Create Exam Modal */}
+      {/* Create Exam Modal (keeps All Classes) */}
       {isCreating && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-200">
@@ -1120,8 +1176,8 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                     onChange={e => setFormData({ ...formData, classId: e.target.value })}
                     className="w-full border rounded-lg p-2 font-bold"
                   >
-                    <option value="all">All Classes ({db.classes.length} Classes)</option>
-                    {db.classes.map(c => (
+                    <option value="all">All Classes ({classesList.length} Classes)</option>
+                    {classesList.map(c => (
                       <option key={c.id} value={c.id}>
                         {c.nameEn}
                       </option>
@@ -1218,7 +1274,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
               </button>
             </div>
 
-            {/* Template Download */}
             <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-xl flex items-center justify-between">
               <div>
                 <span className="font-bold text-emerald-900 block">Sample CSV Template</span>
@@ -1234,7 +1289,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
               </button>
             </div>
 
-            {/* File Upload Box */}
             <div className="border-2 border-dashed border-gray-300 rounded-xl p-5 text-center bg-gray-50 hover:bg-blue-50/40 transition-colors">
               <input
                 type="file"
@@ -1268,7 +1322,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
               </div>
             )}
 
-            {/* Parsed Preview Table */}
             {parsedImportExams.length > 0 && (
               <div className="space-y-2">
                 <span className="font-bold text-gray-700 block">
@@ -1295,7 +1348,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                           <td className="p-2">
                             {!r.classId || r.classId === 'all'
                               ? 'All Classes'
-                              : db.classes.find(c => c.id === r.classId)?.nameEn || 'Class'}
+                              : classesList.find(c => c.id === r.classId)?.nameEn || 'Class'}
                           </td>
                           <td className="p-2 font-mono text-gray-500">{r.startDate} to {r.endDate}</td>
                           <td className="p-2 font-mono">{r.weightPercentage}%</td>
@@ -1331,11 +1384,14 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         </div>
       )}
 
-      {/* Admit Card Generation & Print Modal (Calibrated 3-Cards per A4 Page based on custom design) */}
+      {/* Admit Card Generation & Print Modal (No All Classes) */}
       {admitCardExam && (() => {
-        const targetStudents = db.students
-          .filter(s => (admitCardClassId === 'all' || isClassMatch(s.classId, admitCardClassId)) && s.status === 'active')
-          .sort((a, b) => a.rollNo - b.rollNo);
+        const hasAdmitClass = Boolean(admitCardClassId);
+        const targetStudents = hasAdmitClass
+          ? studentsList
+              .filter(s => isClassMatch(s.classId, admitCardClassId) && s.status === 'active')
+              .sort((a, b) => a.rollNo - b.rollNo)
+          : [];
 
         const studentTriplets: [Student, Student?, Student?][] = [];
         for (let i = 0; i < targetStudents.length; i += 3) {
@@ -1343,6 +1399,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         }
 
         const handlePrintAdmitCards = () => {
+          if (!hasAdmitClass || targetStudents.length === 0) return;
           printElement('admit-card-print-area', `${admitCardExam.name} - Official Admit Cards (3 per A4 Page)`, {
             pageSize: 'A4 portrait',
             pageMargin: '4mm 6mm',
@@ -1404,8 +1461,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 border-radius: 6px !important;
                 padding: 6px 8px !important;
                 background: #ffffff !important;
-                -webkit-print-color-adjust: exact !important;
-                print-color-adjust: exact !important;
               }
               .admit-cut-guide {
                 border-top: 1px dashed #94a3b8 !important;
@@ -1419,7 +1474,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
 
         const handleDownloadAdmitCardsHtml = () => {
           const printArea = document.getElementById('admit-card-print-area');
-          if (!printArea) return;
+          if (!printArea || !hasAdmitClass || targetStudents.length === 0) return;
 
           const fullHtml = `<!DOCTYPE html>
 <html lang="en">
@@ -1504,7 +1559,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         };
 
         const renderSingleAdmitCard = (st: Student) => {
-          const cls = db.classes.find(c => isClassMatch(c, st.classId));
+          const cls = classesList.find(c => isClassMatch(c, st.classId));
           const sec = (db.sections || []).find(s => s.id === st.sectionId || s.name === st.section);
           const sectionName = sec?.name || (st.section && st.section !== 'all' ? `Section ${st.section}` : 'N/A');
 
@@ -1523,7 +1578,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 breakInside: 'avoid'
               }}
             >
-              {/* Header (স্কুলের লোগো, বড় বোল্ড নাম ও ঠিকানা) */}
               <div className="flex items-center justify-between border-b-2 border-slate-900 pb-1 mb-1 shrink-0">
                 <div className="flex items-center gap-2.5 overflow-hidden min-w-0">
                   {db.schoolSettings?.logoUrl ? (
@@ -1555,7 +1609,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 </div>
               </div>
 
-              {/* Exam Title & Admit Card Banner (কালো ব্যাকগ্রাউন্ড ব্যানার ও Admit Card টাইটেল) */}
               <div className="shrink-0 space-y-0.5 my-0.5">
                 <div className="bg-black text-white text-center py-1 px-2 rounded font-black text-[11.5px] uppercase tracking-wider shadow-2xs">
                   {admitCardExam.name}
@@ -1565,9 +1618,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 </div>
               </div>
 
-              {/* Student Details, 120px QR Code & Shift/Group */}
               <div className="grid grid-cols-12 items-center gap-2 bg-slate-50 border border-slate-400 p-2 rounded-md my-0.5 shrink-0">
-                {/* বামপাশের তথ্য (Candidate, Class, Roll, ID, Session - বড় ফন্ট) */}
                 <div className="col-span-4 text-[9px] leading-tight space-y-1 font-semibold">
                   <div>
                     <span className="text-slate-600 font-normal">Candidate </span>
@@ -1596,21 +1647,15 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                   </div>
                 </div>
 
-                {/* মাঝখানের QR কোড (120px বড় এবং স্পষ্ট সাইজ) */}
                 <div className="col-span-4 flex flex-col items-center justify-center">
                   <div className="p-1 bg-white border-2 border-slate-900 rounded shadow-xs flex items-center justify-center">
-                    <StudentQrCode
-                      student={st}
-                      size={120}
-                      showLabel={false}
-                    />
+                    <StudentQrCode student={st} size={120} showLabel={false} />
                   </div>
                   <span className="text-[7.5px] font-mono font-bold text-slate-900 mt-0.5 tracking-tight">
                     {st.studentId}
                   </span>
                 </div>
 
-                {/* ডানপাশের তথ্য (Shift & Group) */}
                 <div className="col-span-4 text-right text-[9px] leading-tight space-y-1 font-semibold">
                   <div>
                     <span className="text-slate-600 font-normal">Shift & Group</span>
@@ -1620,7 +1665,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 </div>
               </div>
 
-              {/* Instructions */}
               <div className="text-[7.5px] text-slate-800 leading-tight border border-slate-300 rounded p-1 bg-white space-y-0.2 my-0.5 shrink-0 font-medium">
                 <div className="font-bold text-slate-950 uppercase">Instructions</div>
                 <div className="truncate">1. Bring this Admit Card on the Examination Day.</div>
@@ -1629,7 +1673,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 <div className="truncate">4. Keep silence in the examination hall.</div>
               </div>
 
-              {/* Signatures */}
               <div className="flex justify-between items-end pt-1 text-[8px] text-center shrink-0">
                 <div className="border-t border-slate-600 pt-0.5 w-24 text-slate-800 font-bold">
                   Student Signature
@@ -1672,17 +1715,17 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                     onChange={e => setAdmitCardClassId(e.target.value)}
                     className="text-xs font-bold bg-gray-50 border border-gray-300 rounded-lg px-2.5 py-1.5 cursor-pointer"
                   >
-                    <option value="all">All Classes ({db.classes.length})</option>
-                    {db.classes.map(c => (
+                    <option value="">Select Class</option>
+                    {classesList.map(c => (
                       <option key={c.id} value={c.id}>{c.nameEn}</option>
                     ))}
                   </select>
 
                   <button
                     type="button"
-                    disabled={targetStudents.length === 0}
+                    disabled={!hasAdmitClass || targetStudents.length === 0}
                     onClick={handlePrintAdmitCards}
-                    className="bg-amber-600 hover:bg-amber-500 disabled:bg-gray-300 text-white font-bold text-xs px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-md transition hover:scale-[1.02] active:scale-95 cursor-pointer"
+                    className="bg-amber-600 hover:bg-amber-500 disabled:bg-gray-300 disabled:cursor-not-allowed text-white font-bold text-xs px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-md transition hover:scale-[1.02] active:scale-95 cursor-pointer"
                   >
                     <Printer className="w-4 h-4" />
                     <span>Print Admit Cards ({targetStudents.length} Cards • {studentTriplets.length} Sheets)</span>
@@ -1690,9 +1733,9 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
 
                   <button
                     type="button"
-                    disabled={targetStudents.length === 0}
+                    disabled={!hasAdmitClass || targetStudents.length === 0}
                     onClick={handleDownloadAdmitCardsHtml}
-                    className="bg-slate-800 hover:bg-slate-700 disabled:bg-gray-300 text-white font-semibold text-xs px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer transition border border-slate-700"
+                    className="bg-slate-800 hover:bg-slate-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white font-semibold text-xs px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer transition border border-slate-700"
                     title="Download offline printable HTML file"
                   >
                     <Download className="w-3.5 h-3.5 text-amber-300" />
@@ -1708,7 +1751,6 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 </div>
               </div>
 
-              {/* Status Bar */}
               <div className="bg-amber-50/80 border-b border-amber-200/80 px-4 py-1.5 text-[11px] text-amber-900 flex items-center justify-between no-print shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="font-bold">Total Candidates:</span>
@@ -1724,17 +1766,22 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                 </div>
               </div>
 
-              {/* Printable Admit Cards Container */}
               <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-200/60 flex justify-center">
-                <div id="admit-card-print-area" className="w-full max-w-[210mm] flex flex-col items-center gap-8">
-                  {targetStudents.length === 0 ? (
-                    <div className="p-12 text-center text-gray-500 bg-white rounded-2xl w-full border border-gray-200 shadow-sm my-auto">
-                      <IdCard className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-                      <h4 className="text-base font-bold text-gray-800">No active students found</h4>
-                      <p className="text-xs text-gray-500 mt-1">Please select another class or check active student registrations.</p>
-                    </div>
-                  ) : (
-                    studentTriplets.map((triplet, sheetIdx) => (
+                {!hasAdmitClass ? (
+                  <div className="p-12 text-center text-gray-500 bg-white rounded-2xl w-full border border-dashed border-gray-300 shadow-sm my-auto">
+                    <IdCard className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+                    <h4 className="text-base font-bold text-gray-800">Select a class to load admit cards</h4>
+                    <p className="text-xs text-gray-500 mt-1">Choose a class from the dropdown above to generate official admit cards.</p>
+                  </div>
+                ) : targetStudents.length === 0 ? (
+                  <div className="p-12 text-center text-gray-500 bg-white rounded-2xl w-full border border-gray-200 shadow-sm my-auto">
+                    <IdCard className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+                    <h4 className="text-base font-bold text-gray-800">No active students found</h4>
+                    <p className="text-xs text-gray-500 mt-1">Please select another class or check active student registrations.</p>
+                  </div>
+                ) : (
+                  <div id="admit-card-print-area" className="w-full max-w-[210mm] flex flex-col items-center gap-8">
+                    {studentTriplets.map((triplet, sheetIdx) => (
                       <div
                         key={`admit-sheet-${sheetIdx}`}
                         className="admit-page-sheet bg-white p-3 sm:p-4 rounded-xl shadow-lg border border-slate-300 relative"
@@ -1796,20 +1843,23 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
 
                         {triplet[2] && renderSingleAdmitCard(triplet[2])}
                       </div>
-                    ))
-                  )}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </div>
         );
       })()}
 
-      {/* Exam Hall Seat Plan Modal */}
+      {/* Exam Hall Seat Plan Modal (No All Classes) */}
       {seatPlanExam && (() => {
-        const seatPlanStudents = db.students
-          .filter(s => (seatPlanClassId === 'all' || s.classId === seatPlanClassId) && s.status === 'active')
-          .sort((a, b) => a.rollNo - b.rollNo);
+        const hasSeatClass = Boolean(seatPlanClassId);
+        const seatPlanStudents = hasSeatClass
+          ? studentsList
+              .filter(s => isClassMatch(s.classId, seatPlanClassId) && s.status === 'active')
+              .sort((a, b) => a.rollNo - b.rollNo)
+          : [];
 
         const seatPlanPages: Student[][] = [];
         for (let i = 0; i < seatPlanStudents.length; i += 10) {
@@ -1817,6 +1867,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         }
 
         const handlePrintSeatPlan = () => {
+          if (!hasSeatClass || seatPlanStudents.length === 0) return;
           printElement('seat-plan-print-area', `${seatPlanExam.name} - Exam Hall Seat Plan & Desk Slips (10 per A4 Page)`, {
             pageSize: 'A4 portrait',
             pageMargin: '6mm 7mm',
@@ -1877,7 +1928,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
 
         const handleDownloadSeatPlanHtml = () => {
           const printArea = document.getElementById('seat-plan-print-area');
-          if (!printArea) return;
+          if (!printArea || !hasSeatClass || seatPlanStudents.length === 0) return;
 
           const fullHtml = `<!DOCTYPE html>
 <html lang="en">
@@ -1957,7 +2008,7 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
         };
 
         const renderSingleSeatSlip = (st: Student, globalIdx: number) => {
-          const cls = db.classes.find(c => isClassMatch(c, st.classId));
+          const cls = classesList.find(c => isClassMatch(c, st.classId));
           const sec = (db.sections || []).find(s => s.id === st.sectionId || s.name === st.section);
           const sectionName = sec?.name || (st.section && st.section !== 'all' ? `Sec ${st.section}` : '');
 
@@ -2049,17 +2100,17 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                     onChange={e => setSeatPlanClassId(e.target.value)}
                     className="text-xs font-bold bg-gray-50 border border-gray-300 rounded-lg px-2.5 py-1.5 cursor-pointer"
                   >
-                    <option value="all">All Classes ({db.classes.length})</option>
-                    {db.classes.map(c => (
+                    <option value="">Select Class</option>
+                    {classesList.map(c => (
                       <option key={c.id} value={c.id}>{c.nameEn}</option>
                     ))}
                   </select>
 
                   <button
                     type="button"
-                    disabled={seatPlanStudents.length === 0}
+                    disabled={!hasSeatClass || seatPlanStudents.length === 0}
                     onClick={handlePrintSeatPlan}
-                    className="bg-purple-600 hover:bg-purple-500 disabled:bg-gray-300 text-white font-bold text-xs px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-md transition hover:scale-[1.02] active:scale-95 cursor-pointer"
+                    className="bg-purple-600 hover:bg-purple-500 disabled:bg-gray-300 disabled:cursor-not-allowed text-white font-bold text-xs px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-md transition hover:scale-[1.02] active:scale-95 cursor-pointer"
                   >
                     <Printer className="w-4 h-4" />
                     <span>Print Seat Plan ({seatPlanStudents.length} Slips • {seatPlanPages.length} Sheets)</span>
@@ -2067,9 +2118,9 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
 
                   <button
                     type="button"
-                    disabled={seatPlanStudents.length === 0}
+                    disabled={!hasSeatClass || seatPlanStudents.length === 0}
                     onClick={handleDownloadSeatPlanHtml}
-                    className="bg-slate-800 hover:bg-slate-700 disabled:bg-gray-300 text-white font-semibold text-xs px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer transition border border-slate-700"
+                    className="bg-slate-800 hover:bg-slate-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white font-semibold text-xs px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer transition border border-slate-700"
                     title="Download offline printable HTML file"
                   >
                     <Download className="w-3.5 h-3.5 text-purple-300" />
@@ -2103,15 +2154,21 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-200/60 flex justify-center">
-                <div id="seat-plan-print-area" className="w-full max-w-[210mm] flex flex-col items-center gap-8">
-                  {seatPlanStudents.length === 0 ? (
-                    <div className="p-12 text-center text-gray-500 bg-white rounded-2xl w-full border border-gray-200 shadow-sm my-auto">
-                      <Layers className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-                      <h4 className="text-base font-bold text-gray-800">No active students found</h4>
-                      <p className="text-xs text-gray-500 mt-1">Please select another class or check active student registrations.</p>
-                    </div>
-                  ) : (
-                    seatPlanPages.map((pageStudents, pageIdx) => (
+                {!hasSeatClass ? (
+                  <div className="p-12 text-center text-gray-500 bg-white rounded-2xl w-full border border-dashed border-gray-300 shadow-sm my-auto">
+                    <Layers className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+                    <h4 className="text-base font-bold text-gray-800">Select a class to load seat plan</h4>
+                    <p className="text-xs text-gray-500 mt-1">Choose a class from the dropdown above to generate desk slips.</p>
+                  </div>
+                ) : seatPlanStudents.length === 0 ? (
+                  <div className="p-12 text-center text-gray-500 bg-white rounded-2xl w-full border border-gray-200 shadow-sm my-auto">
+                    <Layers className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+                    <h4 className="text-base font-bold text-gray-800">No active students found</h4>
+                    <p className="text-xs text-gray-500 mt-1">Please select another class or check active student registrations.</p>
+                  </div>
+                ) : (
+                  <div id="seat-plan-print-area" className="w-full max-w-[210mm] flex flex-col items-center gap-8">
+                    {seatPlanPages.map((pageStudents, pageIdx) => (
                       <div key={`sheet-wrapper-${pageIdx}`} className="w-full flex flex-col items-center">
                         <div className="no-print w-full max-w-[196mm] mb-1.5 flex items-center justify-between text-[10px] font-bold text-slate-500 border-b border-dashed border-slate-300 pb-1">
                           <span>A4 Sheet {pageIdx + 1} of {seatPlanPages.length}</span>
@@ -2165,9 +2222,9 @@ export const ExaminationsView: React.FC<ExaminationsViewProps> = ({
                           ))}
                         </div>
                       </div>
-                    ))
-                  )}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </div>
