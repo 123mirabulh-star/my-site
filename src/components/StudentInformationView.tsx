@@ -35,19 +35,12 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
   db,
   onUpdateDb
 }) => {
-  // 5 Required Filters from brief:
-  // 1. Class Select
-  // 2. Shift Select
-  // 3. Session Select
-  // 4. Group Select
-  // 5. Section Select
-  const [selectedClassId, setSelectedClassId] = useState<string>('all');
-  const [selectedShift, setSelectedShift] = useState<string>('all');
-  const [selectedSession, setSelectedSession] = useState<string>(
-    db.schoolSettings.currentAcademicYear || db.academicYears[0]?.year || '2026'
-  );
-  const [selectedGroup, setSelectedGroup] = useState<string>('all');
-  const [selectedSectionId, setSelectedSectionId] = useState<string>('all');
+  // 5 Filters (empty by default; require matching Class + dependent Section/Group, or Search)
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [selectedShift, setSelectedShift] = useState<string>('');
+  const [selectedSession, setSelectedSession] = useState<string>('');
+  const [selectedGroup, setSelectedGroup] = useState<string>('');
+  const [selectedSectionId, setSelectedSectionId] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [isBulkIdModalOpen, setIsBulkIdModalOpen] = useState(false);
 
@@ -81,80 +74,81 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
 
   // Determine current class object
   const currentClassObj = useMemo(() => {
-    if (selectedClassId === 'all') return null;
-    return db.classes.find(c => c.id === selectedClassId) || null;
+    if (!selectedClassId) return null;
+    return (db.classes || []).find(c => c.id === selectedClassId) || null;
   }, [selectedClassId, db.classes]);
 
   // Dynamic sections dependent on selected class
   const availableSections = useMemo(() => {
-    if (selectedClassId === 'all') return db.sections;
-    return db.sections.filter(s => s.classId === selectedClassId);
+    if (!selectedClassId) return [];
+    return (db.sections || []).filter(s => s.classId === selectedClassId);
   }, [selectedClassId, db.sections]);
 
   // Dynamic groups dependent on selected class
-  const classSupportsGroupStream = currentClassObj ? classSupportsGroups(currentClassObj) : true;
+  const classSupportsGroupStream = currentClassObj ? classSupportsGroups(currentClassObj) : false;
   const availableGroups = useMemo(() => {
-    if (selectedClassId === 'all') {
-      return db.groups.filter(g => g.active);
-    }
-    return getGroupsForClass(currentClassObj, db.groups);
-  }, [selectedClassId, currentClassObj, db.groups]);
+    if (!selectedClassId || !classSupportsGroupStream) return [];
+    return getGroupsForClass(currentClassObj, db.groups || []);
+  }, [selectedClassId, classSupportsGroupStream, currentClassObj, db.groups]);
 
   // Handle Class change to dynamically update dependent filters
   const handleClassChange = (newClassId: string) => {
     setSelectedClassId(newClassId);
-    setSelectedSectionId('all');
-
-    if (newClassId === 'all') {
-      // keep group filter intact
-    } else {
-      const cls = db.classes.find(c => c.id === newClassId);
-      const groupsForNewCls = getGroupsForClass(cls, db.groups);
-      if (groupsForNewCls.length === 0) {
-        setSelectedGroup('all');
-      } else if (selectedGroup !== 'all' && !groupsForNewCls.some(g => g.name === selectedGroup)) {
-        setSelectedGroup('all');
-      }
-    }
+    setSelectedSectionId('');
+    setSelectedGroup('');
   };
 
-  // Filter student records according to the 5 filters + search
+  // Require matching dependent filters for the selected class (or explicit search query)
+  const missingRequirements = useMemo(() => {
+    if (searchTerm.trim()) return [];
+    const missing: string[] = [];
+    if (!selectedClassId) missing.push('Class');
+    if (selectedClassId && availableSections.length > 0 && !selectedSectionId) {
+      missing.push('Section');
+    }
+    if (selectedClassId && availableGroups.length > 0 && !selectedGroup) {
+      missing.push('Group');
+    }
+    return missing;
+  }, [searchTerm, selectedClassId, availableSections.length, selectedSectionId, availableGroups.length, selectedGroup]);
+
+  const isFilterReady = missingRequirements.length === 0;
+
+  // Filter student records only when required class-matched filters (or search) are selected
   const filteredStudents = useMemo(() => {
-    return db.students.filter(student => {
-      // Filter by Academic Session (Critical requirement: students from different sessions never mixed)
-      if (selectedSession !== 'all' && student.academicYear !== selectedSession) {
+    if (!isFilterReady) return [];
+
+    return (db.students || []).filter(student => {
+      if (selectedSession && student.academicYear !== selectedSession) {
         return false;
       }
 
-      // Filter by Class
-      if (selectedClassId !== 'all' && student.classId !== selectedClassId) {
+      if (selectedClassId && student.classId !== selectedClassId) {
         return false;
       }
 
-      // Filter by Shift (case-insensitive, normalized, unassigned fallback)
-      if (!isShiftMatch(student, selectedShift)) {
+      if (selectedShift && !isShiftMatch(student, selectedShift)) {
         return false;
       }
 
-      // Filter by Section
-      if (selectedSectionId !== 'all' && student.sectionId !== selectedSectionId) {
+      if (selectedSectionId && student.sectionId !== selectedSectionId) {
         return false;
       }
 
-      // Filter by Group
-      if (selectedGroup !== 'all') {
+      if (selectedGroup) {
         if (!student.group || student.group !== selectedGroup) {
           return false;
         }
       }
 
-      // Filter by search query
       if (searchTerm.trim()) {
         const query = searchTerm.trim().toLowerCase();
-        const matchesName = student.nameEn.toLowerCase().includes(query) || (student.nameBn && student.nameBn.includes(query));
-        const matchesRoll = String(student.rollNo).includes(query);
-        const matchesId = student.studentId.toLowerCase().includes(query);
-        const matchesAdm = student.admissionNo.toLowerCase().includes(query);
+        const matchesName =
+          (student.nameEn || '').toLowerCase().includes(query) ||
+          (student.nameBn && student.nameBn.includes(query));
+        const matchesRoll = String(student.rollNo || '').includes(query);
+        const matchesId = (student.studentId || '').toLowerCase().includes(query);
+        const matchesAdm = (student.admissionNo || '').toLowerCase().includes(query);
         if (!matchesName && !matchesRoll && !matchesId && !matchesAdm) {
           return false;
         }
@@ -162,13 +156,22 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
 
       return true;
     });
-  }, [db.students, selectedSession, selectedClassId, selectedShift, selectedSectionId, selectedGroup, searchTerm]);
+  }, [
+    isFilterReady,
+    db.students,
+    selectedSession,
+    selectedClassId,
+    selectedShift,
+    selectedSectionId,
+    selectedGroup,
+    searchTerm
+  ]);
 
   // Start editing a student's placement, session, date of birth, gender, blood group & photo
   const handleOpenEdit = (student: Student) => {
     setEditingStudent(student);
-    const cls = db.classes.find(c => c.id === student.classId);
-    const validGroups = getGroupsForClass(cls, db.groups);
+    const cls = (db.classes || []).find(c => c.id === student.classId);
+    const validGroups = getGroupsForClass(cls, db.groups || []);
 
     const rawDob = (student as any).dateOfBirth || (student as any).dob || '';
     const formattedDob = rawDob.includes('T') ? rawDob.split('T')[0] : rawDob;
@@ -176,7 +179,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
     setEditForm({
       classId: student.classId,
       sectionId: student.sectionId,
-      shift: student.shift || (db.shifts[0]?.name || 'Morning Shift'),
+      shift: student.shift || (db.shifts?.[0]?.name || 'Morning'),
       academicYear: student.academicYear || db.schoolSettings.currentAcademicYear,
       group: student.group || (validGroups[0]?.name || ''),
       dateOfBirth: formattedDob,
@@ -244,7 +247,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
     if (!editingStudent) return;
     setEditError('');
 
-    const targetClass = db.classes.find(c => c.id === editForm.classId);
+    const targetClass = (db.classes || []).find(c => c.id === editForm.classId);
     if (!targetClass) {
       setEditError('Selected class is invalid.');
       return;
@@ -255,15 +258,13 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
       return;
     }
 
-    // Verify section belongs to selected class
-    const validSections = db.sections.filter(s => s.classId === editForm.classId);
+    const validSections = (db.sections || []).filter(s => s.classId === editForm.classId);
     if (validSections.length > 0 && !validSections.some(s => s.id === editForm.sectionId)) {
       setEditError(`The selected section is not compatible with class "${targetClass.nameEn}".`);
       return;
     }
 
-    // Verify group compatibility
-    const validGroups = getGroupsForClass(targetClass, db.groups);
+    const validGroups = getGroupsForClass(targetClass, db.groups || []);
     let finalGroup: string | undefined = undefined;
     if (classSupportsGroups(targetClass) && validGroups.length > 0) {
       if (editForm.group && validGroups.some(g => g.name === editForm.group)) {
@@ -283,8 +284,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
     const isBloodGroupChanged = previousBloodGroup !== (editForm.bloodGroup || '');
     const isPhotoChanged = (editingStudent.photoUrl || '') !== (editForm.photoUrl || '');
 
-    // Update student record while keeping existing fields intact
-    const updatedStudents = db.students.map(s => {
+    const updatedStudents = (db.students || []).map(s => {
       if (s.id === editingStudent.id) {
         return {
           ...s,
@@ -294,7 +294,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
           academicYear: newSession,
           group: finalGroup,
           dateOfBirth: editForm.dateOfBirth,
-          gender: editForm.gender,
+          gender: editForm.gender as any,
           bloodGroup: editForm.bloodGroup,
           photoUrl: editForm.photoUrl
         };
@@ -302,10 +302,9 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
       return s;
     });
 
-    // Handle draft marks session sync if explicitly requested (Safeguard in Requirement 4)
     let updatedMarks = db.marks;
     if (isSessionChanged && editForm.syncDraftMarksSession) {
-      updatedMarks = db.marks.map(m => {
+      updatedMarks = (db.marks || []).map(m => {
         if (m.studentId === editingStudent.id) {
           return {
             ...m,
@@ -326,7 +325,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
     };
 
     const actionType = isSessionChanged ? 'STUDENT_SESSION_CORRECTED' : 'STUDENT_PLACEMENT_UPDATED';
-    const auditDetails = `Corrected placement for ${editingStudent.nameEn} (${editingStudent.studentId}): Class=${targetClass.nameEn}, Section=${db.sections.find(sec => sec.id === editForm.sectionId)?.name || 'N/A'}, Shift=${editForm.shift}, Session=${newSession}${isSessionChanged ? ` (changed from ${previousSession})` : ''}${finalGroup ? `, Group=${finalGroup}` : ''}${isDobChanged ? `, DOB=${editForm.dateOfBirth || 'Cleared'}` : ''}${isGenderChanged ? `, Gender=${editForm.gender}` : ''}${isBloodGroupChanged ? `, BloodGroup=${editForm.bloodGroup || 'N/A'}` : ''}${isPhotoChanged ? ', Photo Updated' : ''}`;
+    const auditDetails = `Corrected placement for ${editingStudent.nameEn} (${editingStudent.studentId}): Class=${targetClass.nameEn}, Section=${(db.sections || []).find(sec => sec.id === editForm.sectionId)?.name || 'N/A'}, Shift=${editForm.shift}, Session=${newSession}${isSessionChanged ? ` (changed from ${previousSession})` : ''}${finalGroup ? `, Group=${finalGroup}` : ''}${isDobChanged ? `, DOB=${editForm.dateOfBirth || 'Cleared'}` : ''}${isGenderChanged ? `, Gender=${editForm.gender}` : ''}${isBloodGroupChanged ? `, BloodGroup=${editForm.bloodGroup || 'N/A'}` : ''}${isPhotoChanged ? ', Photo Updated' : ''}`;
 
     updatedDb = logAuditAction(updatedDb, actionType, auditDetails);
     onUpdateDb(updatedDb);
@@ -349,9 +348,9 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
       s.admissionNo,
       s.nameEn,
       (s as any).dateOfBirth || (s as any).dob || '',
-      db.classes.find(c => c.id === s.classId)?.nameEn || s.classId,
-      db.sections.find(sec => sec.id === s.sectionId)?.name || s.sectionId,
-      s.shift || 'Morning Shift',
+      (db.classes || []).find(c => c.id === s.classId)?.nameEn || s.classId,
+      (db.sections || []).find(sec => sec.id === s.sectionId)?.name || s.sectionId,
+      s.shift || 'Morning',
       s.academicYear,
       s.group || 'N/A',
       s.gender,
@@ -360,7 +359,8 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
       s.guardianPhone,
       s.status
     ]);
-    downloadCsv(`Student_Information_${selectedSession}_${selectedClassId}`, headers, rows);
+    const scopeTag = `${selectedSession || 'filtered'}_${selectedClassId || 'scope'}`;
+    downloadCsv(`Student_Information_${scopeTag}`, headers, rows);
   };
 
   // Print list
@@ -369,8 +369,10 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
       alert('No students to print.');
       return;
     }
-    const className = selectedClassId === 'all' ? 'All Classes' : (db.classes.find(c => c.id === selectedClassId)?.nameEn || '');
-    printElement('student-information-print-area', `Student_Info_${selectedSession}_${className}`);
+    const className = selectedClassId
+      ? ((db.classes || []).find(c => c.id === selectedClassId)?.nameEn || '')
+      : 'Filtered';
+    printElement('student-information-print-area', `Student_Info_${selectedSession || 'Filtered'}_${className}`);
   };
 
   return (
@@ -404,7 +406,6 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
             <Download className="w-4 h-4 text-gray-600" />
             <span>Export CSV</span>
           </button>
-          {/* Bulk Class ID Cards Generator */}
           <button
             onClick={() => setIsBulkIdModalOpen(true)}
             className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3.5 py-2 rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors"
@@ -439,7 +440,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
         </div>
       )}
 
-      {/* 5 Dynamic Filter Controls Card (Requirement 2) */}
+      {/* 5 Dynamic Filter Controls Card */}
       <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-2xs space-y-4">
         <div className="flex items-center justify-between border-b border-gray-200 pb-3">
           <div className="flex items-center gap-2 font-bold text-gray-800 text-sm">
@@ -456,15 +457,15 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
           <div>
             <label className="block font-bold text-gray-700 mb-1 flex items-center gap-1">
               <Layers className="w-3.5 h-3.5 text-blue-600" />
-              <span>1. Class Select</span>
+              <span>1. Class Select *</span>
             </label>
             <select
               value={selectedClassId}
               onChange={e => handleClassChange(e.target.value)}
               className="w-full bg-gray-50 border border-gray-300 rounded-lg p-2 font-bold text-gray-900 focus:bg-white focus:ring-2 focus:ring-blue-500"
             >
-              <option value="all">All Classes ({db.classes.length})</option>
-              {db.classes.map(c => (
+              <option value="">Select Class</option>
+              {(db.classes || []).map(c => (
                 <option key={c.id} value={c.id}>
                   {c.nameEn}
                 </option>
@@ -483,10 +484,10 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
               onChange={e => setSelectedShift(e.target.value)}
               className="w-full bg-gray-50 border border-gray-300 rounded-lg p-2 font-bold text-gray-900 focus:bg-white focus:ring-2 focus:ring-purple-500"
             >
-              <option value="all">All Shifts</option>
+              <option value="">Select Shift</option>
               <option value="Morning">Morning</option>
               <option value="Day">Day</option>
-              {db.shifts
+              {(db.shifts || [])
                 .filter(sh => !sh.name.toLowerCase().includes('morning') && !sh.name.toLowerCase().includes('day'))
                 .map(sh => (
                   <option key={sh.id} value={sh.name}>
@@ -496,7 +497,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
             </select>
           </div>
 
-          {/* 3. Session Select (Critical Requirement) */}
+          {/* 3. Session Select */}
           <div className="bg-amber-50/60 p-1.5 rounded-lg border border-amber-200">
             <label className="block font-bold text-amber-950 mb-1 flex items-center justify-between">
               <span className="flex items-center gap-1">
@@ -510,8 +511,8 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
               onChange={e => setSelectedSession(e.target.value)}
               className="w-full bg-white border border-amber-300 rounded-lg p-1.5 font-extrabold text-amber-950 focus:ring-2 focus:ring-amber-500"
             >
-              <option value="all">All Academic Sessions</option>
-              {db.academicYears.map(ay => (
+              <option value="">Select Session</option>
+              {(db.academicYears || []).map(ay => (
                 <option key={ay.id} value={ay.year}>
                   {ay.year} {ay.isCurrent ? '(Current)' : ''}
                 </option>
@@ -519,12 +520,12 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
             </select>
           </div>
 
-          {/* 4. Group Select (Dynamic based on selected class) */}
+          {/* 4. Group Select (Required if selected class supports groups) */}
           <div>
             <label className="block font-bold text-gray-700 mb-1 flex items-center justify-between">
               <span className="flex items-center gap-1">
                 <Boxes className="w-3.5 h-3.5 text-indigo-600" />
-                <span>4. Group Select</span>
+                <span>4. Group Select{availableGroups.length > 0 ? ' *' : ''}</span>
               </span>
               {currentClassObj && !classSupportsGroupStream && (
                 <span className="text-[10px] text-gray-400 font-normal">N/A for class</span>
@@ -532,18 +533,20 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
             </label>
             <select
               value={selectedGroup}
-              disabled={currentClassObj !== null && availableGroups.length === 0}
+              disabled={!selectedClassId || availableGroups.length === 0}
               onChange={e => setSelectedGroup(e.target.value)}
               className={`w-full border rounded-lg p-2 font-bold ${
-                currentClassObj !== null && availableGroups.length === 0
+                !selectedClassId || availableGroups.length === 0
                   ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
                   : 'bg-gray-50 border-gray-300 text-gray-900 focus:bg-white focus:ring-2 focus:ring-indigo-500'
               }`}
             >
-              <option value="all">
-                {currentClassObj && availableGroups.length === 0
+              <option value="">
+                {!selectedClassId
+                  ? 'Select Class First'
+                  : availableGroups.length === 0
                   ? 'No Groups for Class'
-                  : 'All Groups'}
+                  : 'Select Group'}
               </option>
               {availableGroups.map(grp => (
                 <option key={grp.id} value={grp.name}>
@@ -553,18 +556,29 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
             </select>
           </div>
 
-          {/* 5. Section Select (Dynamic based on selected class) */}
+          {/* 5. Section Select (Required if selected class has sections) */}
           <div>
             <label className="block font-bold text-gray-700 mb-1 flex items-center gap-1">
               <Users className="w-3.5 h-3.5 text-emerald-600" />
-              <span>5. Section Select</span>
+              <span>5. Section Select{availableSections.length > 0 ? ' *' : ''}</span>
             </label>
             <select
               value={selectedSectionId}
+              disabled={!selectedClassId || availableSections.length === 0}
               onChange={e => setSelectedSectionId(e.target.value)}
-              className="w-full bg-gray-50 border border-gray-300 rounded-lg p-2 font-bold text-gray-900 focus:bg-white focus:ring-2 focus:ring-emerald-500"
+              className={`w-full border rounded-lg p-2 font-bold ${
+                !selectedClassId || availableSections.length === 0
+                  ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                  : 'bg-gray-50 border-gray-300 text-gray-900 focus:bg-white focus:ring-2 focus:ring-emerald-500'
+              }`}
             >
-              <option value="all">All Sections ({availableSections.length})</option>
+              <option value="">
+                {!selectedClassId
+                  ? 'Select Class First'
+                  : availableSections.length === 0
+                  ? 'No Sections for Class'
+                  : 'Select Section'}
+              </option>
               {availableSections.map(s => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -597,26 +611,33 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11px] text-gray-500 font-semibold">Active Filter Scope:</span>
-            <span className="bg-blue-50 text-blue-800 border border-blue-200 px-2 py-0.5 rounded text-[11px] font-bold">
-              Class: {selectedClassId === 'all' ? 'All' : (db.classes.find(c => c.id === selectedClassId)?.nameEn || selectedClassId)}
-            </span>
-            <span className="bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded text-[11px] font-bold">
-              Session: {selectedSession}
-            </span>
-            {selectedShift !== 'all' && (
-              <span className="bg-purple-50 text-purple-800 border border-purple-200 px-2 py-0.5 rounded text-[11px] font-bold">
-                Shift: {selectedShift}
+            {selectedClassId && (
+              <span className="bg-blue-50 text-blue-800 border border-blue-200 px-2 py-0.5 rounded text-[11px] font-bold">
+                Class: {(db.classes || []).find(c => c.id === selectedClassId)?.nameEn || selectedClassId}
               </span>
             )}
-            {selectedGroup !== 'all' && (
+            {selectedSectionId && (
+              <span className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded text-[11px] font-bold">
+                Sec: {(db.sections || []).find(s => s.id === selectedSectionId)?.name || selectedSectionId}
+              </span>
+            )}
+            {selectedGroup && (
               <span className="bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded text-[11px] font-bold">
                 Group: {selectedGroup}
               </span>
             )}
-            {selectedSectionId !== 'all' && (
-              <span className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded text-[11px] font-bold">
-                Sec: {db.sections.find(s => s.id === selectedSectionId)?.name || selectedSectionId}
+            {selectedShift && (
+              <span className="bg-purple-50 text-purple-800 border border-purple-200 px-2 py-0.5 rounded text-[11px] font-bold">
+                Shift: {selectedShift}
               </span>
+            )}
+            {selectedSession && (
+              <span className="bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded text-[11px] font-bold">
+                Session: {selectedSession}
+              </span>
+            )}
+            {!selectedClassId && !selectedSectionId && !selectedGroup && !selectedShift && !selectedSession && (
+              <span className="text-[11px] text-gray-400 italic">None selected</span>
             )}
           </div>
         </div>
@@ -629,23 +650,31 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
             <div className="w-12 h-12 rounded-2xl bg-gray-100 text-gray-400 flex items-center justify-center mx-auto">
               <Users className="w-6 h-6" />
             </div>
-            <h4 className="text-sm font-bold text-gray-800">No students found matching selected filters</h4>
+            <h4 className="text-sm font-bold text-gray-800">
+              {isFilterReady
+                ? 'No students found matching selected filters'
+                : `Select matching filters first (${missingRequirements.join(', ')})`}
+            </h4>
             <p className="text-xs text-gray-500 max-w-md mx-auto">
-              Try adjusting your Class, Shift, Academic Session, Group, or Section filter selections above, or clear the search query.
+              {isFilterReady
+                ? 'Try adjusting Shift, Academic Session, or search query, or clear filters.'
+                : 'Choose Class along with its matching Section and Group (if applicable), or enter a search query to load students.'}
             </p>
-            <button
-              onClick={() => {
-                setSelectedClassId('all');
-                setSelectedShift('all');
-                setSelectedSession(db.schoolSettings.currentAcademicYear);
-                setSelectedGroup('all');
-                setSelectedSectionId('all');
-                setSearchTerm('');
-              }}
-              className="px-4 py-2 bg-blue-50 text-blue-700 font-bold rounded-lg border border-blue-200 hover:bg-blue-100 cursor-pointer"
-            >
-              Reset All Filters
-            </button>
+            {(selectedClassId || selectedSectionId || selectedGroup || selectedShift || selectedSession || searchTerm) && (
+              <button
+                onClick={() => {
+                  setSelectedClassId('');
+                  setSelectedShift('');
+                  setSelectedSession('');
+                  setSelectedGroup('');
+                  setSelectedSectionId('');
+                  setSearchTerm('');
+                }}
+                className="px-4 py-2 bg-blue-50 text-blue-700 font-bold rounded-lg border border-blue-200 hover:bg-blue-100 cursor-pointer"
+              >
+                Clear Filters
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -665,8 +694,8 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {filteredStudents.map(student => {
-                  const studentClass = db.classes.find(c => c.id === student.classId);
-                  const studentSection = db.sections.find(s => s.id === student.sectionId);
+                  const studentClass = (db.classes || []).find(c => c.id === student.classId);
+                  const studentSection = (db.sections || []).find(s => s.id === student.sectionId);
                   const supportsGrp = classSupportsGroups(studentClass);
 
                   return (
@@ -699,12 +728,12 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
 
                       <td className="px-4 py-3 font-semibold text-gray-800">
                         <div>{studentClass?.nameEn || 'Unassigned'}</div>
-                        <div className="text-[11px] text-gray-500">{studentSection?.name || 'Section A'}</div>
+                        <div className="text-[11px] text-gray-500">{studentSection?.name || '-'}</div>
                       </td>
 
                       <td className="px-4 py-3 text-center">
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
-                          {student.shift || 'Morning Shift'}
+                          {student.shift || 'Morning'}
                         </span>
                       </td>
 
@@ -762,7 +791,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
         )}
       </div>
 
-      {/* STUDENT PLACEMENT & SESSION EDIT MODAL (Requirement 2 & 4) */}
+      {/* STUDENT PLACEMENT & SESSION EDIT MODAL */}
       {editingStudent && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-gray-200 space-y-5 animate-in fade-in duration-200 max-h-[90vh] overflow-y-auto">
@@ -850,9 +879,9 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
                     value={editForm.classId}
                     onChange={e => {
                       const newClsId = e.target.value;
-                      const newCls = db.classes.find(c => c.id === newClsId);
-                      const validGrp = getGroupsForClass(newCls, db.groups);
-                      const validSec = db.sections.find(s => s.classId === newClsId);
+                      const newCls = (db.classes || []).find(c => c.id === newClsId);
+                      const validGrp = getGroupsForClass(newCls, db.groups || []);
+                      const validSec = (db.sections || []).find(s => s.classId === newClsId);
                       setEditForm(prev => ({
                         ...prev,
                         classId: newClsId,
@@ -862,7 +891,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
                     }}
                     className="w-full bg-white border border-gray-300 rounded-lg p-2.5 font-bold text-gray-900 focus:ring-2 focus:ring-blue-500"
                   >
-                    {db.classes.map(c => (
+                    {(db.classes || []).map(c => (
                       <option key={c.id} value={c.id}>
                         {c.nameEn}
                       </option>
@@ -880,7 +909,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
                     onChange={e => setEditForm(prev => ({ ...prev, sectionId: e.target.value }))}
                     className="w-full bg-white border border-gray-300 rounded-lg p-2.5 font-bold text-gray-900 focus:ring-2 focus:ring-blue-500"
                   >
-                    {db.sections
+                    {(db.sections || [])
                       .filter(s => s.classId === editForm.classId)
                       .map(s => (
                         <option key={s.id} value={s.id}>
@@ -902,7 +931,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
                   >
                     <option value="Morning">Morning</option>
                     <option value="Day">Day</option>
-                    {db.shifts
+                    {(db.shifts || [])
                       .filter(sh => !sh.name.toLowerCase().includes('morning') && !sh.name.toLowerCase().includes('day'))
                       .map(sh => (
                         <option key={sh.id} value={sh.name}>
@@ -912,7 +941,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
                   </select>
                 </div>
 
-                {/* 4. Academic Session Correction (Requirement 4) */}
+                {/* 4. Academic Session Correction */}
                 <div className="bg-amber-50/70 p-2 rounded-xl border border-amber-300">
                   <label className="block font-bold text-amber-950 mb-1 flex items-center justify-between">
                     <span>Academic Session *</span>
@@ -923,7 +952,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
                     onChange={e => setEditForm(prev => ({ ...prev, academicYear: e.target.value }))}
                     className="w-full bg-white border border-amber-400 rounded-lg p-2 font-extrabold text-amber-950 focus:ring-2 focus:ring-amber-500"
                   >
-                    {db.academicYears.map(ay => (
+                    {(db.academicYears || []).map(ay => (
                       <option key={ay.id} value={ay.year}>
                         {ay.year} {ay.isCurrent ? '(Current Session)' : ''}
                       </option>
@@ -984,8 +1013,8 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
 
                 {/* 8. Group Selection (Compatible with Class) */}
                 {(() => {
-                  const currentCls = db.classes.find(c => c.id === editForm.classId);
-                  const validClassGroups = getGroupsForClass(currentCls, db.groups);
+                  const currentCls = (db.classes || []).find(c => c.id === editForm.classId);
+                  const validClassGroups = getGroupsForClass(currentCls, db.groups || []);
 
                   if (validClassGroups.length === 0) {
                     return (
@@ -1023,7 +1052,7 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
                 })()}
               </div>
 
-              {/* Requirement 4: Historical Records Safeguard Notice & Checkbox */}
+              {/* Historical Records Safeguard Notice & Checkbox */}
               <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl space-y-2">
                 <div className="flex items-center gap-2 font-bold text-blue-900 text-xs">
                   <ShieldAlert className="w-4 h-4 text-blue-600" />
@@ -1077,8 +1106,8 @@ export const StudentInformationView: React.FC<StudentInformationViewProps> = ({
           <BulkIdCardModal
             type="student"
             db={db}
-            initialClassId={selectedClassId !== 'all' ? selectedClassId : undefined}
-            initialSectionId={selectedSectionId !== 'all' ? selectedSectionId : undefined}
+            initialClassId={selectedClassId || undefined}
+            initialSectionId={selectedSectionId || undefined}
             onClose={() => setIsBulkIdModalOpen(false)}
           />
         </ErrorBoundary>
