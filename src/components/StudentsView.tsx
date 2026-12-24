@@ -18,14 +18,22 @@ import {
   Camera,
   FileSpreadsheet,
   CheckCircle2,
-  ArrowRight,
   Edit2,
   Award,
-  Fingerprint,
-  Cpu
+  Fingerprint
 } from 'lucide-react';
 import { Student } from '../types';
-import { AppDatabase, logAuditAction, classSupportsGroups, getGroupsForClass, deleteStudentFromServer, getSectionsForClass, getSectionName, isClassMatch, isShiftMatch } from '../services/storage';
+import {
+  AppDatabase,
+  logAuditAction,
+  classSupportsGroups,
+  getGroupsForClass,
+  deleteStudentFromServer,
+  getSectionsForClass,
+  getSectionName,
+  isClassMatch,
+  isShiftMatch
+} from '../services/storage';
 import { downloadCsv, downloadHtmlDocument } from '../utils/downloadHelper';
 import { printElement } from '../utils/printHelper';
 import { StudentQrCode } from './common/StudentQrCode';
@@ -38,6 +46,86 @@ interface StudentsViewProps {
   onUpdateDb: (updated: AppDatabase) => void;
   initialMode?: 'list' | 'admission';
 }
+
+const normalizeToken = (value?: string): string =>
+  String(value || '').trim().toLowerCase();
+
+const normalizeSectionToken = (value?: string): string =>
+  String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^section[\s_-]*/i, '')
+    .replace(/^[a-z0-9]+-(?=[a-z0-9]+$)/i, '')
+    .trim();
+
+const matchesStudentSection = (
+  student: Student,
+  selectedSectionId: string,
+  selectedClassId: string,
+  db: AppDatabase
+): boolean => {
+  if (!selectedSectionId) return true;
+
+  const rawStudentSection = student.sectionId || (student as any).section || '';
+  if (!rawStudentSection) return false;
+
+  if (selectedClassId) {
+    const classSections = getSectionsForClass(selectedClassId, db);
+    const validSelected = classSections.some(
+      s => String(s.id) === String(selectedSectionId) || normalizeToken(s.name) === normalizeToken(selectedSectionId)
+    );
+    if (!validSelected) return false;
+  }
+
+  if (String(rawStudentSection) === String(selectedSectionId)) return true;
+
+  const sections = Array.isArray(db.sections) ? db.sections : [];
+  const selectedSecObj = sections.find(
+    s =>
+      String(s.id) === String(selectedSectionId) ||
+      String(s.name || '').toLowerCase() === String(selectedSectionId).toLowerCase()
+  );
+  const studentSecObj = sections.find(
+    s =>
+      String(s.id) === String(rawStudentSection) ||
+      String(s.name || '').toLowerCase() === String(rawStudentSection).toLowerCase()
+  );
+
+  const candidates = new Set(
+    [
+      selectedSectionId,
+      selectedSecObj?.id,
+      selectedSecObj?.name,
+      (selectedSecObj as any)?.nameEn
+    ]
+      .filter(Boolean)
+      .map(v => normalizeSectionToken(String(v)))
+  );
+
+  const studentTokens = [
+    rawStudentSection,
+    studentSecObj?.id,
+    studentSecObj?.name,
+    (studentSecObj as any)?.nameEn
+  ]
+    .filter(Boolean)
+    .map(v => normalizeSectionToken(String(v)));
+
+  return studentTokens.some(tok => candidates.has(tok));
+};
+
+const resolveClassSectionId = (
+  classId: string,
+  preferredSectionId: string,
+  db: AppDatabase
+): string => {
+  const validSections = getSectionsForClass(classId, db);
+  if (preferredSectionId) {
+    const exact = validSections.find(s => s.id === preferredSectionId);
+    if (exact) return exact.id;
+  }
+  return validSections[0]?.id || preferredSectionId || '';
+};
 
 export const StudentsView: React.FC<StudentsViewProps> = ({
   db,
@@ -53,10 +141,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   }, [initialMode]);
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedClassId, setSelectedClassId] = useState<string>('all');
-  const [selectedStatus, setSelectedStatus] = useState<string>('all');
-  const [selectedGroup, setSelectedGroup] = useState<string>('all');
-  const [selectedShift, setSelectedShift] = useState<string>('all');
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [selectedSectionId, setSelectedSectionId] = useState<string>('');
+  const [selectedStatus, setSelectedStatus] = useState<string>('');
+  const [selectedGroup, setSelectedGroup] = useState<string>('');
+  const [selectedShift, setSelectedShift] = useState<string>('');
 
   const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
   const [idCardStudent, setIdCardStudent] = useState<Student | null>(null);
@@ -71,7 +160,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [deleteFeedback, setDeleteFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [admissionError, setAdmissionError] = useState('');
 
-  const isMaster = db.currentUser?.isMasterAdmin ?? false;
   const studentLimit = Infinity;
   const isQuotaReached = false;
 
@@ -79,6 +167,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     const cls = db.classes.find(c => c.id === classId);
     return classSupportsGroups(cls);
   };
+
+  const initialClassId = db.classes[0]?.id || 'c6';
 
   const [formData, setFormData] = useState({
     nameEn: '',
@@ -88,8 +178,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     gender: 'Male' as 'Male' | 'Female' | 'Other',
     religion: 'Islam' as 'Islam' | 'Hinduism' | 'Buddhism' | 'Christianity' | 'Other',
     bloodGroup: 'N/A',
-    classId: db.classes[0]?.id || 'c6',
-    sectionId: db.sections[0]?.id || '',
+    classId: initialClassId,
+    sectionId: resolveClassSectionId(initialClassId, db.sections[0]?.id || '', db),
     shift: 'Morning',
     fatherName: '',
     motherName: '',
@@ -109,55 +199,67 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [formSuccess, setFormSuccess] = useState(false);
 
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
-  const [importCsvText, setImportCsvText] = useState('');
   const [parsedImportRows, setParsedImportRows] = useState<Partial<Student>[]>([]);
   const [importError, setImportError] = useState('');
   const [importSuccess, setImportSuccess] = useState('');
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 3 * 1024 * 1024) {
-        setAdmissionError('Photo size exceeds 3MB limit. Please choose a smaller photo.');
-        return;
-      }
-      setAdmissionError('');
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setFormData(prev => ({ ...prev, photoUrl: reader.result as string }));
-      };
-      reader.readAsDataURL(file);
-    }
-  };
+  const availableFilterSections = !selectedClassId
+    ? []
+    : getSectionsForClass(selectedClassId, db);
 
-  // রোল নম্বর ও ক্লাস অনুযায়ী নিখুঁত সর্টিং
-  const filteredStudents = (db.students || [])
-    .filter(student => {
-      const q = searchTerm.toLowerCase();
-      const matchesSearch =
-        student.nameEn.toLowerCase().includes(q) ||
-        student.studentId.toLowerCase().includes(q) ||
-        student.admissionNo.toLowerCase().includes(q) ||
-        student.rollNo.toString().includes(q) ||
-        (student.fatherName && student.fatherName.toLowerCase().includes(q)) ||
-        (student.motherName && student.motherName.toLowerCase().includes(q));
+  const trimmedSearch = searchTerm.trim().toLowerCase();
+  const hasActiveFilter = Boolean(selectedClassId) || trimmedSearch.length >= 2;
 
-      const matchesClass = selectedClassId === 'all' || student.classId === selectedClassId;
-      const matchesStatus = selectedStatus === 'all' || student.status === selectedStatus;
-      const matchesGroup = selectedGroup === 'all' || student.group === selectedGroup;
-      const matchesShift = isShiftMatch(student, selectedShift);
+  const filteredStudents = !hasActiveFilter
+    ? []
+    : (db.students || [])
+        .filter(student => {
+          if (!student) return false;
 
-      return matchesSearch && matchesClass && matchesStatus && matchesGroup && matchesShift;
-    })
-    .sort((a, b) => {
-      if (selectedClassId !== 'all') {
-        return (Number(a.rollNo) || 0) - (Number(b.rollNo) || 0);
-      }
-      if (a.classId !== b.classId) {
-        return (a.classId || '').localeCompare(b.classId || '');
-      }
-      return (Number(a.rollNo) || 0) - (Number(b.rollNo) || 0);
-    });
+          if (selectedClassId && !isClassMatch(student.classId, selectedClassId)) {
+            return false;
+          }
+
+          if (selectedSectionId && !matchesStudentSection(student, selectedSectionId, selectedClassId, db)) {
+            return false;
+          }
+
+          if (selectedGroup) {
+            const cls = (db.classes || []).find(c => isClassMatch(c.id, student.classId));
+            if (!classSupportsGroups(cls)) return false;
+            if (normalizeToken(student.group) !== normalizeToken(selectedGroup)) return false;
+          }
+
+          if (selectedShift && !isShiftMatch(student, selectedShift)) {
+            return false;
+          }
+
+          if (selectedStatus && normalizeToken(student.status) !== normalizeToken(selectedStatus)) {
+            return false;
+          }
+
+          if (trimmedSearch) {
+            const matchesSearch =
+              (student.nameEn || '').toLowerCase().includes(trimmedSearch) ||
+              (student.studentId || '').toLowerCase().includes(trimmedSearch) ||
+              (student.admissionNo || '').toLowerCase().includes(trimmedSearch) ||
+              String(student.rollNo || '').includes(trimmedSearch) ||
+              Boolean(student.fatherName && student.fatherName.toLowerCase().includes(trimmedSearch)) ||
+              Boolean(student.motherName && student.motherName.toLowerCase().includes(trimmedSearch));
+            if (!matchesSearch) return false;
+          }
+
+          return true;
+        })
+        .sort((a, b) => {
+          if (selectedClassId) {
+            return (Number(a.rollNo) || 0) - (Number(b.rollNo) || 0);
+          }
+          if (a.classId !== b.classId) {
+            return (a.classId || '').localeCompare(b.classId || '');
+          }
+          return (Number(a.rollNo) || 0) - (Number(b.rollNo) || 0);
+        });
 
   const handleAdmissionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -191,6 +293,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     const newStudentId = `STD-${targetSession}-${Math.floor(1000 + Math.random() * 9000)}`;
     const isSecClass = isSecondaryGroupClass(formData.classId);
     const availableClassGroups = getGroupsForClass(db.classes.find(c => c.id === formData.classId), db.groups);
+    const resolvedSectionId = resolveClassSectionId(formData.classId, formData.sectionId, db);
 
     const newStudent: Student = {
       id: `std-${Date.now()}`,
@@ -203,7 +306,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       religion: formData.religion,
       bloodGroup: formData.bloodGroup,
       classId: formData.classId,
-      sectionId: formData.sectionId || (db.sections.find(s => s.classId === formData.classId)?.id || ''),
+      sectionId: resolvedSectionId,
       shift: formData.shift || undefined,
       academicYear: targetSession,
       admissionDate: new Date().toISOString().split('T')[0],
@@ -235,11 +338,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     updatedDb = logAuditAction(
       updatedDb,
       'STUDENT_ADMISSION',
-      `Admitted student ${newStudent.nameEn} (ID: ${newStudent.studentId}, Roll: ${newStudent.rollNo}) in ${db.classes.find(c => c.id === newStudent.classId)?.nameEn} [Session: ${newStudent.academicYear}]${newStudent.shift ? ` [Shift: ${newStudent.shift}]` : ''}${newStudent.group ? ` [Group: ${newStudent.group}]` : ''}`
+      `Admitted student ${newStudent.nameEn} (ID: ${newStudent.studentId}, Roll: ${newStudent.rollNo}) in ${db.classes.find(c => c.id === newStudent.classId)?.nameEn} [Section: ${getSectionName(newStudent.sectionId, newStudent.classId, updatedDb)}] [Session: ${newStudent.academicYear}]${newStudent.shift ? ` [Shift: ${newStudent.shift}]` : ''}${newStudent.group ? ` [Group: ${newStudent.group}]` : ''}`
     );
 
     onUpdateDb(updatedDb);
     setFormSuccess(true);
+    const resetClassId = db.classes[0]?.id || 'c6';
     setTimeout(() => {
       setFormSuccess(false);
       setActiveTab('list');
@@ -251,9 +355,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         gender: 'Male',
         religion: 'Islam',
         bloodGroup: 'N/A',
-        classId: db.classes[0]?.id || 'c6',
-        sectionId: db.sections[0]?.id || '',
-        shift: db.shifts?.[0]?.name || 'Morning Shift',
+        classId: resetClassId,
+        sectionId: resolveClassSectionId(resetClassId, db.sections[0]?.id || '', db),
+        shift: 'Morning',
         fatherName: '',
         motherName: '',
         studentBirthRegNo: '',
@@ -276,9 +380,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     if (!editingStudent) return;
 
     const isSec = isSecondaryGroupClass(editingStudent.classId);
+    const resolvedSectionId = resolveClassSectionId(editingStudent.classId, editingStudent.sectionId, db);
+
     const updatedStudent: Student = {
       ...editingStudent,
       nameEn: editingStudent.nameEn.trim(),
+      sectionId: resolvedSectionId,
       rollNo: Number(editingStudent.rollNo) || 1,
       fatherName: editingStudent.fatherName?.trim() || undefined,
       motherName: editingStudent.motherName?.trim() || undefined,
@@ -306,7 +413,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     updatedDb = logAuditAction(
       updatedDb,
       'UPDATE_STUDENT',
-      `Updated student profile for ${updatedStudent.nameEn} (ID: ${updatedStudent.studentId}${updatedStudent.shift ? `, Shift: ${updatedStudent.shift}` : ''}${updatedStudent.group ? `, Group: ${updatedStudent.group}` : ''})`
+      `Updated student profile for ${updatedStudent.nameEn} (ID: ${updatedStudent.studentId}, Section: ${getSectionName(updatedStudent.sectionId, updatedStudent.classId, updatedDb)}${updatedStudent.shift ? `, Shift: ${updatedStudent.shift}` : ''}${updatedStudent.group ? `, Group: ${updatedStudent.group}` : ''})`
     );
 
     onUpdateDb(updatedDb);
@@ -322,13 +429,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       const targetId = deletingStudent.id;
       const targetCode = deletingStudent.studentId;
 
-      // ১. প্রথমে targetId (std-...) দিয়ে সার্ভারে ডিলিট করার চেষ্টা
       let res = await deleteStudentFromServer(targetId, {
         force: isPermanent,
         archive: !isPermanent
       });
 
-      // ২. targetId না পেলে targetCode (STD-2026-...) দিয়ে পুনরায় চেষ্টা
       if (!res.success && targetCode && targetCode !== targetId) {
         res = await deleteStudentFromServer(targetCode, {
           force: isPermanent,
@@ -336,7 +441,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         });
       }
 
-      // ৩. সার্ভারে "not found" দেখালেও লোকাল স্টেট ও সিঙ্ক থেকে নিরাপদে ডিলিট করা
       const isNotFoundOnServer = !res.success && /not\s*found/i.test(res.message || '');
       if (!res.success && !isNotFoundOnServer) {
         setDeleteFeedback({ type: 'error', message: res.message });
@@ -426,7 +530,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     ];
     const rows = filteredStudents.map(s => {
       const cls = db.classes.find(c => c.id === s.classId)?.nameEn || '';
-      const sec = db.sections.find(secItem => secItem.id === s.sectionId)?.name || '';
+      const sec = getSectionName(s.sectionId, s.classId, db);
       const rawDob = (s as any).dateOfBirth || (s as any).dob || '';
       const formattedDob = rawDob.includes('T') ? rawDob.split('T')[0] : rawDob;
       return [
@@ -488,7 +592,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     const reader = new FileReader();
     reader.onload = evt => {
       const text = (evt.target?.result as string) || '';
-      setImportCsvText(text);
 
       const lines = text.split(/\r?\n/).filter(line => line.trim().length > 0);
       if (lines.length < 2) {
@@ -549,14 +652,25 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           const fpRaw = fpIdx !== -1 && parts[fpIdx] ? parts[fpIdx].trim().toLowerCase() : '';
           const fpEnrolled = fpRaw === 'yes' || fpRaw === 'true' || fpRaw === '1';
 
-          const matchedClass = db.classes.find(
-            c => c.nameEn.toLowerCase() === className.toLowerCase() ||
-                 c.nameEn.toLowerCase().includes(className.toLowerCase())
-          ) || db.classes[0];
+          const matchedClass =
+            db.classes.find(
+              c =>
+                isClassMatch(c.id, className) ||
+                c.nameEn.toLowerCase() === className.toLowerCase() ||
+                c.nameEn.toLowerCase().includes(className.toLowerCase())
+            ) || db.classes[0];
 
-          const matchedSection = db.sections.find(
-            s => s.name.toLowerCase() === sectionName.toLowerCase() && s.classId === matchedClass?.id
-          ) || db.sections.find(s => s.classId === matchedClass?.id) || db.sections[0];
+          const classSections = getSectionsForClass(matchedClass?.id || '', db);
+          const normSectionInput = normalizeSectionToken(sectionName);
+          const matchedSection =
+            classSections.find(
+              s =>
+                s.name.toLowerCase() === sectionName.toLowerCase() ||
+                (s as any).nameEn?.toLowerCase() === sectionName.toLowerCase() ||
+                normalizeSectionToken(s.name) === normSectionInput
+            ) ||
+            classSections[0] ||
+            db.sections[0];
 
           rows.push({
             rollNo: roll,
@@ -596,35 +710,38 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       return;
     }
 
-    const newStudents: Student[] = parsedImportRows.map((row, idx) => ({
-      id: `std-${Date.now()}-${idx}`,
-      studentId: `STD-${db.schoolSettings.currentAcademicYear}-${Math.floor(1000 + Math.random() * 9000)}`,
-      admissionNo: row.admissionNo || `ADM-${Date.now()}-${idx}`,
-      rollNo: row.rollNo || idx + 1,
-      nameEn: row.nameEn || 'Student',
-      dateOfBirth: row.dateOfBirth || '2011-01-01',
-      gender: row.gender || 'Male',
-      religion: 'Islam',
-      bloodGroup: row.bloodGroup || 'N/A',
-      classId: row.classId || db.classes[0]?.id || 'c6',
-      sectionId: row.sectionId || db.sections[0]?.id || '',
-      academicYear: db.schoolSettings.currentAcademicYear,
-      admissionDate: new Date().toISOString().split('T')[0],
-      fatherName: row.fatherName || undefined,
-      motherName: row.motherName || undefined,
-      studentBirthRegNo: row.studentBirthRegNo || undefined,
-      guardianName: row.guardianName || row.fatherName || row.motherName || 'Guardian',
-      guardianRelation: 'Father',
-      guardianPhone: row.guardianPhone || '+880 17',
-      address: row.address || 'Dhaka',
-      photoUrl: '',
-      status: 'active',
-      duesAmount: 0,
-      biometricDeviceId: row.biometricDeviceId || undefined,
-      biometric_device_id: row.biometricDeviceId || undefined,
-      fingerprintEnrolled: row.fingerprintEnrolled || false,
-      fingerprint_enrolled: row.fingerprintEnrolled || false
-    }));
+    const newStudents: Student[] = parsedImportRows.map((row, idx) => {
+      const targetClassId = row.classId || db.classes[0]?.id || 'c6';
+      return {
+        id: `std-${Date.now()}-${idx}`,
+        studentId: `STD-${db.schoolSettings.currentAcademicYear}-${Math.floor(1000 + Math.random() * 9000)}`,
+        admissionNo: row.admissionNo || `ADM-${Date.now()}-${idx}`,
+        rollNo: row.rollNo || idx + 1,
+        nameEn: row.nameEn || 'Student',
+        dateOfBirth: row.dateOfBirth || '2011-01-01',
+        gender: row.gender || 'Male',
+        religion: 'Islam',
+        bloodGroup: row.bloodGroup || 'N/A',
+        classId: targetClassId,
+        sectionId: resolveClassSectionId(targetClassId, row.sectionId || '', db),
+        academicYear: db.schoolSettings.currentAcademicYear,
+        admissionDate: new Date().toISOString().split('T')[0],
+        fatherName: row.fatherName || undefined,
+        motherName: row.motherName || undefined,
+        studentBirthRegNo: row.studentBirthRegNo || undefined,
+        guardianName: row.guardianName || row.fatherName || row.motherName || 'Guardian',
+        guardianRelation: 'Father',
+        guardianPhone: row.guardianPhone || '+880 17',
+        address: row.address || 'Dhaka',
+        photoUrl: '',
+        status: 'active',
+        duesAmount: 0,
+        biometricDeviceId: row.biometricDeviceId || undefined,
+        biometric_device_id: row.biometricDeviceId || undefined,
+        fingerprintEnrolled: row.fingerprintEnrolled || false,
+        fingerprint_enrolled: row.fingerprintEnrolled || false
+      };
+    });
 
     const updatedDb = logAuditAction(
       {
@@ -788,13 +905,34 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               <Filter className="w-3.5 h-3.5 text-gray-400" />
               <select
                 value={selectedClassId}
-                onChange={e => setSelectedClassId(e.target.value)}
+                onChange={e => {
+                  const nextClassId = e.target.value;
+                  setSelectedClassId(nextClassId);
+                  setSelectedSectionId('');
+                  if (!nextClassId) {
+                    setSelectedGroup('');
+                  }
+                }}
                 className="text-xs bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 font-medium text-gray-700"
               >
-                <option value="all">All Classes</option>
+                <option value="">Select Class</option>
                 {(db.classes || []).map(c => (
                   <option key={c.id} value={c.id}>
                     {c.nameEn}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={selectedSectionId}
+                disabled={!selectedClassId}
+                onChange={e => setSelectedSectionId(e.target.value)}
+                className="text-xs bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 font-medium text-gray-700 disabled:bg-gray-100 disabled:text-gray-400"
+              >
+                <option value="">Select Section</option>
+                {availableFilterSections.map(sec => (
+                  <option key={sec.id} value={sec.id}>
+                    {sec.name}
                   </option>
                 ))}
               </select>
@@ -804,7 +942,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 onChange={e => setSelectedGroup(e.target.value)}
                 className="text-xs bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 font-medium text-gray-700"
               >
-                <option value="all">All Groups</option>
+                <option value="">Select Group</option>
                 {(db.groups || []).map(grp => (
                   <option key={grp.id} value={grp.name}>
                     {grp.name}
@@ -817,7 +955,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 onChange={e => setSelectedShift(e.target.value)}
                 className="text-xs bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 font-medium text-gray-700"
               >
-                <option value="all">All Shifts</option>
+                <option value="">Select Shift</option>
                 <option value="Morning">Morning</option>
                 <option value="Day">Day</option>
                 {(db.shifts || [])
@@ -834,7 +972,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 onChange={e => setSelectedStatus(e.target.value)}
                 className="text-xs bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 font-medium text-gray-700"
               >
-                <option value="all">All Statuses</option>
+                <option value="">Select Status</option>
                 <option value="active">Active</option>
                 <option value="archived">Archived</option>
               </select>
@@ -883,13 +1021,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 {filteredStudents.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="py-8 text-center text-gray-400">
-                      No student records found. Click "New Admission Form" or "Import Excel / CSV" to add students.
+                      {hasActiveFilter
+                        ? 'No student records found for the selected filter.'
+                        : 'Select a Class or search at least 2 characters to view students.'}
                     </td>
                   </tr>
                 ) : (
                   filteredStudents.map(student => {
                     const cls = (db.classes || []).find(c => c.id === student.classId);
-                    const sec = (db.sections || []).find(s => s.id === student.sectionId);
+                    const secLabel = getSectionName(student.sectionId, student.classId, db) || '-';
                     const rawDob = (student as any).dateOfBirth || (student as any).dob || '';
                     const formattedDob = rawDob.includes('T') ? rawDob.split('T')[0] : rawDob;
                     return (
@@ -936,7 +1076,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         <td className="py-3 px-3">
                           <div className="font-semibold text-gray-900">{cls?.nameEn || 'Class'}</div>
                           <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                            <span className="text-[10px] text-gray-500">{sec?.name || 'Section A'}</span>
+                            <span className="text-[10px] text-gray-500">{secLabel}</span>
                             {student.shift && (
                               <span className="text-[9px] font-medium bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded border border-slate-200">
                                 {student.shift}
@@ -1175,9 +1315,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Class *
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Class *</label>
                   <select
                     value={formData.classId}
                     onChange={e => {
@@ -1185,8 +1323,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       const newCls = db.classes.find(c => c.id === newClassId);
                       const validGroups = getGroupsForClass(newCls, db.groups);
                       const defaultGrp = validGroups.length > 0 ? validGroups[0].name : '';
-                      const classSections = getSectionsForClass(newClassId, db);
-                      const defaultSec = classSections[0]?.id || '';
+                      const defaultSec = resolveClassSectionId(newClassId, '', db);
                       setFormData({
                         ...formData,
                         classId: newClassId,
@@ -1205,9 +1342,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Section *
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Section *</label>
                   <select
                     value={formData.sectionId}
                     onChange={e => setFormData({ ...formData, sectionId: e.target.value })}
@@ -1222,9 +1357,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Shift *
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Shift *</label>
                   <select
                     value={formData.shift}
                     onChange={e => setFormData({ ...formData, shift: e.target.value })}
@@ -1243,9 +1376,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Roll Number *
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Roll Number *</label>
                   <input
                     type="number"
                     min="1"
@@ -1257,9 +1388,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Admission Number
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Admission Number</label>
                   <input
                     type="text"
                     required
@@ -1308,9 +1437,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Student Full Name *
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Student Full Name *</label>
                   <input
                     type="text"
                     placeholder="e.g. Shakib Al Hasan"
@@ -1334,9 +1461,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Date of Birth *
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Date of Birth *</label>
                   <input
                     type="date"
                     required
@@ -1346,9 +1471,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Gender
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Gender</label>
                   <select
                     value={formData.gender}
                     onChange={e => setFormData({ ...formData, gender: e.target.value as any })}
@@ -1360,9 +1483,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Blood Group
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Blood Group</label>
                   <select
                     value={formData.bloodGroup}
                     onChange={e => setFormData({ ...formData, bloodGroup: e.target.value })}
@@ -1420,9 +1541,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Primary Guardian Name *
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Primary Guardian Name *</label>
                   <input
                     type="text"
                     required
@@ -1433,9 +1552,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Relationship
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Relationship</label>
                   <input
                     type="text"
                     value={formData.guardianRelation}
@@ -1444,9 +1561,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Contact Phone *
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Contact Phone *</label>
                   <input
                     type="text"
                     required
@@ -1456,9 +1571,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div className="sm:col-span-3">
-                  <label className="block font-semibold text-gray-700 mb-1">
-                    Residential Address
-                  </label>
+                  <label className="block font-semibold text-gray-700 mb-1">Residential Address</label>
                   <input
                     type="text"
                     value={formData.address}
@@ -1643,7 +1756,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           <td className="p-2 font-mono font-bold">#{r.rollNo}</td>
                           <td className="p-2 font-semibold text-gray-900">{r.nameEn}</td>
                           <td className="p-2">{(db.classes || []).find(c => c.id === r.classId)?.nameEn || 'Class'}</td>
-                          <td className="p-2">{(db.sections || []).find(s => s.id === r.sectionId)?.name || 'Section A'}</td>
+                          <td className="p-2">{getSectionName(r.sectionId, r.classId, db)}</td>
                           <td className="p-2 text-slate-800 font-medium">{r.fatherName || '-'}</td>
                           <td className="p-2 text-slate-800 font-medium">{r.motherName || '-'}</td>
                           <td className="p-2 font-mono text-slate-600">{r.studentBirthRegNo || '-'}</td>
@@ -1721,7 +1834,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 <span className="text-gray-500 block">Class & Section:</span>
                 <strong className="text-gray-900">
                   {(db.classes || []).find(c => c.id === viewingStudent.classId)?.nameEn} •{' '}
-                  {(db.sections || []).find(s => s.id === viewingStudent.sectionId)?.name || 'Section A'}
+                  {getSectionName(viewingStudent.sectionId, viewingStudent.classId, db)}
                 </strong>
                 {viewingStudent.shift && (
                   <span className="block mt-0.5 text-gray-700 font-semibold">
@@ -1786,7 +1899,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         </div>
       )}
 
-      {/* ID Card Print Preview Modal */}
       {idCardStudent && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-200">
@@ -1918,7 +2030,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         </div>
       )}
 
-      {/* Official Academic Testimonial / Character Certificate Modal */}
       {testimonialStudent && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-gray-200 max-h-[92vh] overflow-y-auto">
@@ -1960,7 +2071,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   bearing Student ID <span className="font-mono font-bold text-gray-900">{testimonialStudent.studentId}</span> and
                   Class Roll No. <strong className="text-gray-900">#{testimonialStudent.rollNo}</strong>,
                   is/was a bonafide student of this institution in{' '}
-                  <strong>{(db.classes || []).find(c => c.id === testimonialStudent.classId)?.nameEn || 'Class'}</strong>
+                  <strong>{(db.classes || []).find(c => c.id === testimonialStudent.classId)?.nameEn || 'Class'}</strong>{' '}
+                  ({getSectionName(testimonialStudent.sectionId, testimonialStudent.classId, db)})
                   {testimonialStudent.group ? ` (${testimonialStudent.group} Group)` : ''} during the academic session{' '}
                   <strong className="text-blue-900">{testimonialStudent.academicYear || db.schoolSettings.currentAcademicYear}</strong>.
                 </p>
@@ -2010,7 +2122,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         </div>
       )}
 
-      {/* Edit Student Modal */}
       {editingStudent && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-gray-200 space-y-4 text-xs">
@@ -2041,7 +2152,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   <label className="block font-semibold text-gray-700 mb-1">Class</label>
                   <select
                     value={editingStudent.classId}
-                    onChange={e => setEditingStudent({ ...editingStudent, classId: e.target.value })}
+                    onChange={e => {
+                      const nextClassId = e.target.value;
+                      setEditingStudent({
+                        ...editingStudent,
+                        classId: nextClassId,
+                        sectionId: resolveClassSectionId(nextClassId, '', db)
+                      });
+                    }}
                     className="w-full border rounded-lg p-2 font-bold"
                   >
                     {(db.classes || []).map(c => (
@@ -2451,7 +2569,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           <BulkIdCardModal
             type="student"
             db={db}
-            initialClassId={selectedClassId !== 'all' ? selectedClassId : undefined}
+            initialClassId={selectedClassId || undefined}
             onClose={() => setIsBulkIdModalOpen(false)}
           />
         </ErrorBoundary>
