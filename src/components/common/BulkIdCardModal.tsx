@@ -66,7 +66,7 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
 
   // Filter States for Teachers / Staff
   const [facultyMemberType, setFacultyMemberType] = useState<'all' | 'teacher' | 'staff'>('all');
-  const [selectedDepartment, setSelectedDepartment] = useState<string>('all');
+  const [selectedDepartment] = useState<string>('all');
 
   // Common Search & Selection State
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -116,7 +116,6 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
         };
       });
     } else {
-      // Teachers and Staff
       const teachersList = Array.isArray(db.teachers) ? db.teachers : [];
       const staffList = Array.isArray(db.staff) ? db.staff : [];
 
@@ -185,37 +184,37 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
   const filteredEntities = useMemo(() => {
     return allEntities.filter(ent => {
       if (type === 'student') {
-        const st = (db.students || []).find(s => s.id === ent.id);
+        const st = (db.students || []).find(s => String(s.id) === String(ent.id));
         if (!st) return false;
 
-        if (selectedClassId !== 'all') {
-          if (!isClassMatch(st.classId, selectedClassId)) return false;
+        if (selectedClassId !== 'all' && !isClassMatch(st.classId, selectedClassId)) {
+          return false;
         }
 
         if (selectedSectionId !== 'all') {
-          if (st.sectionId !== selectedSectionId && st.section !== selectedSectionId) {
+          if (String(st.sectionId) !== String(selectedSectionId) && String(st.section) !== String(selectedSectionId)) {
             return false;
           }
         }
 
-        if (selectedShift !== 'all') {
-          if (!isShiftMatch(st, selectedShift)) return false;
+        if (selectedShift !== 'all' && !isShiftMatch(st, selectedShift)) {
+          return false;
         }
 
-        if (selectedGroup !== 'all') {
-          if (st.group !== selectedGroup) return false;
+        if (selectedGroup !== 'all' && st.group !== selectedGroup) {
+          return false;
         }
       } else {
         if (facultyMemberType === 'teacher' && ent.entityType !== 'teacher') return false;
         if (facultyMemberType === 'staff' && ent.entityType !== 'staff') return false;
 
-        if (selectedDepartment !== 'all') {
-          if (ent.departmentOrGroup !== selectedDepartment) return false;
+        if (selectedDepartment !== 'all' && ent.departmentOrGroup !== selectedDepartment) {
+          return false;
         }
       }
 
       if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
+        const q = searchTerm.trim().toLowerCase();
         const m1 = ent.name.toLowerCase().includes(q);
         const m2 = ent.displayId.toLowerCase().includes(q);
         const m3 = (ent.phone || '').includes(q);
@@ -227,22 +226,12 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
     });
   }, [allEntities, type, db.students, selectedClassId, selectedSectionId, selectedShift, selectedGroup, facultyMemberType, selectedDepartment, searchTerm]);
 
-  // Available unique departments for teachers
-  const availableDepartments = useMemo(() => {
-    const set = new Set<string>();
-    (db.teachers || []).forEach(t => {
-      if (t.department && t.department.trim()) set.add(t.department.trim());
-    });
-    return Array.from(set).sort();
-  }, [db.teachers]);
-
   // Pre-select all matching entities by default when filter changes
   useEffect(() => {
-    const newSelected = new Set<string>(filteredEntities.map(e => e.id));
-    setSelectedIds(newSelected);
+    setSelectedIds(new Set<string>(filteredEntities.map(e => e.id)));
+    setViewSheetIndex(0);
   }, [filteredEntities]);
 
-  // Final selected entities to be rendered on sheets
   const selectedEntities = useMemo(() => {
     return filteredEntities.filter(e => selectedIds.has(e.id));
   }, [filteredEntities, selectedIds]);
@@ -273,7 +262,13 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
 
     if (selectedEntities.length > 0) {
       generateAllQrs();
+    } else {
+      setIsGeneratingQr(false);
     }
+
+    return () => {
+      isMounted = false;
+    };
   }, [selectedEntities]);
 
   // 3. Chunk cards into exact 9 cards per A4 page (3 columns x 3 rows grid)
@@ -286,7 +281,6 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
     return pages;
   }, [selectedEntities]);
 
-  // Toggle selection
   const handleToggleSelectAll = () => {
     if (selectedIds.size === filteredEntities.length) {
       setSelectedIds(new Set());
@@ -323,7 +317,6 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
           breakInside: 'avoid'
         }}
       >
-        {/* 1. Top Centered Dark Navy Institutional Header */}
         <div className="bg-[#101B35] text-white px-2 pt-1.5 pb-1 border-b-[1.5px] border-amber-400 shrink-0 text-center">
           <h2 className="text-[7.3px] font-black uppercase tracking-tight text-white truncate leading-tight">
             {db.schoolSettings?.nameEn || 'SHAHID KALAM SMRITY BIDDANICKETON'}
@@ -340,9 +333,7 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
           </div>
         </div>
 
-        {/* 2. Card Body: Safe fixed spacing so top photo/name stays perfectly untouched */}
         <div className="flex-1 px-2 pt-2 pb-1.5 flex flex-col justify-start items-center overflow-hidden bg-white space-y-2">
-          {/* Top Centered Photo Circle & Name */}
           <div className="flex flex-col items-center shrink-0">
             <div
               className="rounded-full border-[1.5px] border-[#101B35] bg-slate-100 overflow-hidden flex items-center justify-center shadow-2xs"
@@ -382,7 +373,6 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
             )}
           </div>
 
-          {/* Middle Info Box: ID, Section, Father's Name, Mother's Name, Phone */}
           <div className="w-full bg-slate-50 border border-slate-300 rounded-md px-1.5 py-1 text-[5.8px] font-bold text-slate-950 shrink-0 space-y-0.8 text-left">
             {isStudent ? (
               <>
@@ -424,7 +414,6 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
             )}
           </div>
 
-          {/* Bottom Section: Full 32mm QR code shifted upward from the bottom */}
           <div className="flex flex-col items-center justify-center shrink-0 mt-1">
             <div
               className="bg-white p-0.5 rounded-md border-[1.5px] border-[#101B35] shadow-2xs flex items-center justify-center"
@@ -454,7 +443,6 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
           </div>
         </div>
 
-        {/* 3. Card Bottom Strip */}
         <div className="bg-[#101B35] text-white px-2 py-0.5 flex items-center justify-between text-[4.8px] font-mono shrink-0">
           <span>SESSION: {entity.session || currentSession}</span>
           <span>NON-TRANSFERABLE</span>
@@ -678,7 +666,10 @@ export const BulkIdCardModal: React.FC<BulkIdCardModalProps> = ({
                   <span className="font-bold text-slate-700">Class:</span>
                   <select
                     value={selectedClassId}
-                    onChange={(e) => setSelectedClassId(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedClassId(e.target.value);
+                      setSelectedSectionId('all');
+                    }}
                     className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-800 font-semibold"
                   >
                     <option value="all">All Classes ({db.students?.length || 0})</option>
